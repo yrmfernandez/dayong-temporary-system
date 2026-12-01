@@ -34,6 +34,20 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Entry Clerk's report: correct a turnover sheet amount (2026-12-01)
+
+- **Asked (owner):** Entry Clerks see the short/over in their report but have no way to correct it, like editing the remitted amount.
+- **Found:** a turnover short/over is the turnover sheet amount (control total) typed on the batch minus what the entries need (`lib/turnover-variance.ts`). It was settled only by the approver (Paid by MAS, Returned to MAS, No cash) or by correcting the entries through a returned batch; a sheet amount typed wrong could not be fixed.
+- **Done:** `correctTurnoverSheet` in `lib/turnover-variance.ts`, action `correct-turnover` in `app/api/clerk-report/route.ts` (under the report's audit lock, on the day the batch was encoded, `varianceDay`), and **Correct sheet** on each unsettled line of the report's Turnover short/over table (`components/clerk-report.tsx`): the clerk types the amount on the sheet and a reason (5 to 300 characters). Only the clerk who encoded the batch (or an Administrator), only while it is open. The difference is worked out again; nothing left settles it as **Sheet corrected** (no cash effect, like Entries corrected, and an undone approval does not reopen it). Its slip, while Pending Approval or Discrepancy, records the corrected cash (actual and difference move by the same change; Pending Approval when it now matches, Discrepancy otherwise) and its remarks say who corrected it and why. Refused once the slip is decided, or when the slip has a bill-by-bill cash count (the counted cash stands; the approver settles it). Record Corrections keeps each reason ("Turnover sheet amount"). A wrong entry is still corrected through Request reject in My Entries. New test. Type check, lint and build pass (see the commit); not tried in a browser; no migration.
+- **Status:** done: correction, test, docs. In progress: none. To do (owner): push; a clerk corrects a turnover sheet amount in their report.
+
+### Remittances: Cash counts tab for Finance (2026-12-01)
+
+- **Asked (owner):** there is no Cash counts in the Finance role's Remittances.
+- **Found:** the Cash counts tab (cash counts and cash remitted to Finance) showed only to remittance approvers (`canApprove`, Manage users), while its APIs (`app/api/cash-counts`, `app/api/finance-remittances`) are for Finance and Administrators. A Finance user who is not an approver had no tab; an approver who is neither Finance nor Administrator had a tab whose lists were refused.
+- **Done:** `app/api/remittances/route.ts` returns `canConfirmCash` (an Administrator or a Finance-family role), and `app/remittances/page.tsx` shows the Cash counts tab by it. Pending Approval and Reject requests still follow `canApprove`. Test extended. Type check, lint and build pass; not tried in a browser; no migration.
+- **Status:** done: fix, test, docs. In progress: none. To do (owner): push; a Finance user opens Remittances → Cash counts.
+
 ### My Entries and Remittances: batches fold (2026-12-01)
 
 - **Asked (owner):** in My Entries and Remittances, make each batch collapsible; it takes too much scrolling.

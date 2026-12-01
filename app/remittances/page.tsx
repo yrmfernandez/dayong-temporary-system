@@ -43,6 +43,8 @@ type Dashboard = {
   remittances: Remittance[];
   clerks: Array<{ employeeId: string; name: string }>;
   canApprove: boolean;
+  /** Finance or an Administrator: the Cash counts tab (cash counts and cash remitted to Finance). */
+  canConfirmCash?: boolean;
   /** Administrators keep or forfeit an entry's incentive (lib/incentive-decision.ts). */
   canDecideIncentive?: boolean;
   /** Administrators can delete a remittance permanently; its entries become Outstanding again (lib/admin-delete.ts). */
@@ -132,6 +134,7 @@ export default function RemittancesPage() {
   const waitingForPhotos = (data?.outstanding ?? []).filter((item) => item.remittanceStatus === "Outstanding" && !item.photoId && !item.cash && matches(item.id, item.accountableName, item.branch, item.encodedByName));
   const returned = (data?.outstanding ?? []).filter((item) => item.remittanceStatus === "Returned" && matches(item.id, item.accountableName, item.branch, item.encodedByName));
   const canApprove = Boolean(data?.canApprove);
+  const canConfirmCash = Boolean(data?.canConfirmCash);
   const canDelete = Boolean(data?.canDelete);
   const [deletingId, setDeletingId] = useState("");
   // The remittance whose entries are shown (click its ID or View entries).
@@ -227,7 +230,7 @@ export default function RemittancesPage() {
         <MetricTile tone={(data?.summary.discrepancyAmount ?? 0) ? "danger" : "teal"} icon={AlertTriangle} label="Discrepancies" value={formatPeso(data?.summary.discrepancyAmount ?? 0)} detail={(data?.summary.discrepancyAmount ?? 0) ? "Absolute shortage / overage · click to see why" : "Absolute shortage / overage"} onClick={(data?.summary.discrepancyAmount ?? 0) ? () => { setView("approval"); setOnlyDifferences(true); } : undefined} />
       </div>
 
-      <div className="overflow-x-auto border-b"><div className="flex min-w-max gap-1" role="tablist">{views.filter((item) => (item.id !== "rejects" && item.id !== "counts") || canApprove).map((item) => { const Icon = item.icon; return <button key={item.id} type="button" role="tab" aria-selected={view === item.id} onClick={() => setView(item.id)} className={`inline-flex items-center gap-2 border-b-2 px-3 py-3 text-sm font-medium ${view === item.id ? "border-primary text-foreground" : "border-transparent text-muted-foreground"}`}><Icon className="size-4" />{item.label}{item.id === "approval" && pending.length ? <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground">{pending.length}</span> : null}{item.id === "rejects" && pendingRejects ? <span className="rounded-full bg-amber-200 px-1.5 text-xs text-amber-950">{pendingRejects}</span> : null}</button>; })}</div></div>
+      <div className="overflow-x-auto border-b"><div className="flex min-w-max gap-1" role="tablist">{views.filter((item) => item.id === "counts" ? canConfirmCash : item.id !== "rejects" || canApprove).map((item) => { const Icon = item.icon; return <button key={item.id} type="button" role="tab" aria-selected={view === item.id} onClick={() => setView(item.id)} className={`inline-flex items-center gap-2 border-b-2 px-3 py-3 text-sm font-medium ${view === item.id ? "border-primary text-foreground" : "border-transparent text-muted-foreground"}`}><Icon className="size-4" />{item.label}{item.id === "approval" && pending.length ? <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground">{pending.length}</span> : null}{item.id === "rejects" && pendingRejects ? <span className="rounded-full bg-amber-200 px-1.5 text-xs text-amber-950">{pendingRejects}</span> : null}</button>; })}</div></div>
 
       {view === "dashboard" && (
         <div className="space-y-6">
@@ -319,7 +322,7 @@ export default function RemittancesPage() {
         onViewSlip={(id) => { setView("approval"); setOnlyDifferences(false); setSearch(id); setViewingId(id); }}
         onChanged={(text) => { setMessage(text); void load(clerk); }} />}
 
-      {view === "counts" && canApprove && <div className="space-y-6"><FinanceRemittances /><CashCounts /></div>}
+      {view === "counts" && canConfirmCash && <div className="space-y-6"><FinanceRemittances /><CashCounts /></div>}
       {view === "reports" && (
         <div className="space-y-6">
           <Card><CardHeader><CardTitle>Outstanding Cash Aging</CardTitle><p className="text-sm text-muted-foreground">Entries not yet approved, by how long since the OR date.</p></CardHeader><CardContent className="space-y-4">

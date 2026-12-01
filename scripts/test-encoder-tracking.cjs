@@ -3936,6 +3936,13 @@ test('entries go to Pending Approval on their own once every receipt photo is at
   const all = await (await ready.load('app/api/remittances/route.ts').GET()).json();
   assert.deepEqual(all.outstanding.map((item) => item.id), ['COL-X']);
   assert.deepEqual(all.clerks.map((item) => item.employeeId), ['DPE-7', 'DPE-8']);
+  // The Cash counts tab: Finance and Administrators, approver or not (December 1, 2026); not an Entry Clerk.
+  assert.equal(own.canConfirmCash, false);
+  assert.equal(all.canConfirmCash, true);
+  ready.setUser({ userId: 'USR-6', employeeId: 'DPE-6', name: 'Fin', roleNames: ['Finance'], permissions: {} });
+  const finance = await (await ready.load('app/api/remittances/route.ts').GET()).json();
+  assert.deepEqual([finance.canApprove, finance.canConfirmCash], [false, true], JSON.stringify(finance).slice(0, 200));
+  ready.setUser({ userId: 'USR-9', employeeId: 'DPE-9', name: 'Approver', roleNames: ['Administrator'], permissions: { manageUsers: true } });
   // View entries: the approver sees every entry on the slip; another clerk cannot open it.
   const entriesRoute = ready.load('app/api/remittances/entries/route.ts');
   const shown = await (await entriesRoute.GET(new Request(`http://localhost/api/remittances/entries?id=${slips[0]}`))).json();
@@ -4763,6 +4770,55 @@ test('a turnover sheet short or over still saves, is recorded, sends the slip to
     // A matching batch records nothing.
     await h.load('app/api/collections/route.ts').POST(request({ ...batch, controlTotal: 350, collections: [{ ...entry, monthFrom: rules.monthName(rules.monthIndex(month) + 2), monthTo: rules.monthName(rules.monthIndex(month) + 2), nopFrom: 3, nopTo: 3, orNumber: '3002 C' }] }));
     assert.equal((await query('select count(*)::int as n from turnover_variances'))[0].n, 1);
+  } finally { globalThis.dayongClearingNotRequired = true; }
+});
+
+test('the Entry Clerk corrects a turnover sheet amount typed wrong, with a reason; the slip follows (December 1, 2026)', async () => {
+  const h = harness();
+  const rules = h.load('lib/account-rules.ts');
+  const today = rules.todayInManila(), month = today.slice(0, 7);
+  const next = rules.monthName(rules.monthIndex(month) + 1);
+  h.rows.Employees = [[], ['DPE-0001', '=encoder', 'BR-1', 'Entry Clerk', 'active']];
+  h.rows.Branches = [[], ['BR-1', 'BR-1', '', '', '', '', '', '', '', '', '', '', 'active']];
+  h.rows['Remittance Methods'] = [[], ['PMT-CASH', 'Cash', true, false, 'active']];
+  await seedAccount({ doi: month + '-01' });
+  await seed('employees', [{ employee_id: 'DPE-0001', full_name: '=encoder' }]);
+  await seedConfirmedCount();
+  const entry = { memberNumber: 'PH-1', programId: 'DP-1', monthFrom: next, monthTo: next, amountCollected: 350, nopFrom: 2, nopTo: 2, orNumber: '3051 C', orDate: today };
+  globalThis.dayongClearingNotRequired = false;
+  try {
+    const saved = await h.load('app/api/collections/route.ts').POST(request({ dto: true, branch: 'BR-1', mas: '', accountableEmployeeId: '', dateRemitted: today, collectedBy: 'DTO', paymentMethod: 'Cash', controlTotal: 300, collections: [entry] }));
+    assert.equal(saved.status, 201, JSON.stringify(await saved.clone().json()));
+    const [{ variance_id: id }] = await query('select variance_id from turnover_variances');
+    const correct = async (controlTotal, reason) => { const response = await h.load('app/api/clerk-report/route.ts').POST(request({ action: 'correct-turnover', id, controlTotal, reason, branch: 'BR-1' })); return { status: response.status, body: await response.json() }; };
+    const variance = async () => (await query('select control_total::float8 as control, difference::float8 as difference, status, settlement from turnover_variances'))[0];
+
+    assert.match((await correct(320, 'x')).body.message, /reason/);
+    assert.match((await correct(300, 'Typed it again')).body.message, /already ₱300\.00/);
+    h.setUser({ userId: 'USR-8', employeeId: 'DPE-8', name: 'Other', roleNames: ['Entry Clerk'], permissions: {} });
+    assert.match((await correct(350, 'Not my batch')).body.message, /Only the Entry Clerk who encoded/);
+    h.setUser({ userId: 'USR-1', employeeId: 'DPE-0001', name: '=encoder', roleNames: ['Entry Clerk'], permissions: {} });
+
+    // Still short after a partial correction: the slip records the corrected cash and stays a Discrepancy.
+    const partial = await correct(320, 'Sheet says 320, typed 300');
+    assert.equal(partial.status, 200, JSON.stringify(partial.body));
+    assert.match(partial.body.message, /still short by ₱30\.00/);
+    assert.deepEqual(await variance(), { control: 320, difference: -30, status: 'Open', settlement: null });
+    let slip = await lastSlip();
+    assert.deepEqual([slip.status, slip.expected, slip.actual, slip.difference], ['Discrepancy', 350, 320, -30]);
+    assert.match(slip.remarks, /Turnover sheet amount corrected ₱300\.00 → ₱320\.00 by =encoder: Sheet says 320, typed 300/);
+
+    // Matching now: settled as Sheet corrected, no cash short in the report, the slip waits for a normal approval.
+    const full = await correct(350, 'Sheet says 350 on a second look');
+    assert.equal(full.status, 200, JSON.stringify(full.body));
+    assert.match(full.body.message, /settled as Sheet corrected/);
+    assert.deepEqual(await variance(), { control: 350, difference: 0, status: 'Resolved', settlement: 'Sheet corrected' });
+    slip = await lastSlip();
+    assert.deepEqual([slip.status, slip.actual, slip.difference], ['Pending Approval', 350, 0]);
+    const report = await h.load('lib/clerk-report.ts').buildClerkReport('daily', today, { employeeId: 'DPE-0001', name: '=encoder', branch: 'BR-1' });
+    assert.deepEqual([report.cash.turnoverShortOver, report.turnover.openCount], [0, 0]);
+    assert.equal((await query(`select count(*)::int as n from record_corrections where record_id = '${id}'`))[0].n, 2, 'each reason is kept');
+    assert.match((await correct(360, 'Once more')).body.message, /already settled/);
   } finally { globalThis.dayongClearingNotRequired = true; }
 });
 
