@@ -234,9 +234,10 @@ export function useHandover(clearingId: string, onLoad?: (handover: HandoverSumm
 }
 
 /** In the save bar in place of Cash counted / Control total: what was handed over, counted at Mark remitted. */
-export function HandoverSaveBar({ handover }: { handover: HandoverSummary }) {
+export function HandoverSaveBar({ handover, className = "" }: { handover: HandoverSummary; className?: string }) {
+  // Full width and wrapping: in a row of the save bar it must not take its text's width and squeeze the totals.
   return (
-    <div className={`rounded-lg border px-3 py-2 text-sm ${handover.closed ? "border-red-300 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100" : "bg-muted/40"}`}>
+    <div className={`w-full min-w-0 break-words rounded-lg border px-3 py-2 text-sm ${className} ${handover.closed ? "border-red-300 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100" : "bg-muted/40"}`}>
       <p><strong>Handover {handover.at.slice(11)}</strong> · {handover.text} · received <strong className="tabular-nums">{peso(handover.received)}</strong></p>
       <p className="text-xs text-muted-foreground">{handover.closed
         ? "This handover was already counted and closed when its last batch was saved. For more money, mark it remitted as a new handover."

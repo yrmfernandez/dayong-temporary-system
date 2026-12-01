@@ -34,6 +34,13 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Review and save: the Handover box squeezed the save bar totals (2026-12-01)
+
+- **Reported (owner, screenshot):** on New Sales, opening a batch marked remitted (Review and save) showed Total amount collected, Total remittance and the Marked remitted message one word per line, the message running under the box; also on Collections.
+- **Found:** from December 1 a batch saved under a handover shows `HandoverSaveBar` in the save bar. On New Sales (wide screen) the bar is one row, and the box took its text's width, squeezing the totals column.
+- **Done:** `components/mark-remitted-dialog.tsx`: the box is full width, wraps long text (min-w-0, break-words) and takes a `className`. `components/new-sales-form.tsx`: with a handover the bar wraps and the box goes on its own line under the totals and buttons (`lg:order-last lg:basis-full`). Collections already stacks the box on its own line; it gets the wrapping. Type check, lint and build pass; not tried in a browser; no migration.
+- **Status:** done: the fix, docs; in progress: none; to do: owner pushes and opens a remitted batch on New Sales and Collections in a browser; if Collections still looks wrong, a screenshot of it.
+
 ### My Notices in every sidebar; cash count down to ₱0.01 (2026-11-28)
 
 - **Reported (owner):** Entry Clerks have no My Notices. Found (production, read-only `scripts/inspect-role-pages.mjs`, role settings only): Entry Clerk, Finance, Finance-Auditor, MAS, MAS-Officer, IT Clerk, CEO, President and Driver have page access saved in Roles without My Notices ticked; the sidebar shows only ticked pages, though the server always allows `/my-notices`.
