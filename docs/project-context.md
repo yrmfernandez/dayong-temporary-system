@@ -34,6 +34,12 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### MAS Report: Download PDF (2026-12-01)
+
+- **Asked (owner):** add a download button for the MAS Report, PDF.
+- **Done:** **PDF** button beside CSV and Print on `app/mas-report/page.tsx`. `lib/mas-report-pdf.ts` (new) writes the report as on screen: company and address, the heading (Daily / Weekly / Monthly report format for officers and team heads), Month (or Wk No. / Month), Date, Branch and Officer's name, then the table (No., Marketing Accnt. Staff, New Sales and Collection data: Accts, Gross, Inc., Net) and the TOTAL in red; A4 landscape, the table header repeated on each page, page numbers, long names shortened with "...". Written directly as PDF with the standard fonts, like the payslip (`lib/payslip.ts`), so no library was added. File name `mas-report-<branch>-<from>-to-<to>.pdf`. Checked with a 30-row sample (two pages). New test. Type check, lint and build pass; not tried in a browser; no server change; no migration.
+- **Status:** done: PDF download, test, docs. In progress: none. To do (owner): push; download a MAS Report as PDF.
+
 ### Entry Clerk's report: correct a turnover sheet amount (2026-12-01)
 
 - **Asked (owner):** Entry Clerks see the short/over in their report but have no way to correct it, like editing the remitted amount.

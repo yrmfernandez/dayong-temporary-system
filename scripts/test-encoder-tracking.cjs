@@ -7449,3 +7449,18 @@ test('from December 1, 2026 an audit waits for a confirmed cash count, and Recei
   const old = await (await finance('Old Finance')).json();
   assert.match(old.message, /Choose who in Finance received the cash from the list/, 'a resigned Finance employee is not on the list');
 });
+
+test('the MAS Report downloads as a PDF: the heading, every MAS and the total, on as many pages as needed (December 1, 2026)', async () => {
+  const h = harness();
+  const { masReportPdf, masReportFileName } = h.load('lib/mas-report-pdf.ts');
+  const line = (accounts, gross) => ({ accounts, gross, incentives: gross / 10, net: gross - gross / 10 });
+  const rows = Array.from({ length: 30 }, (_, index) => ({ name: `Mas ${index + 1}`, assigned: true, sales: line(1, 350), collections: line(2, 700) }));
+  const input = { company: { name: 'Company', address: 'Address' }, heading: 'Monthly report format for officers and team heads', monthLabel: 'MONTH:', monthCell: 'December 2026', periodText: '12/1-31/2026',
+    branch: 'BR-1', officer: 'Officer', rows, total: { sales: line(30, 10500), collections: line(60, 21000) }, from: '2026-12-01', to: '2026-12-31', entryCount: 90 };
+  const pdf = Buffer.from(masReportPdf(input)).toString('latin1');
+  assert.match(pdf, /^%PDF-1\.4/);
+  assert.match(pdf, /\/Count 2 >>/, 'thirty MAS run onto a second page');
+  for (const value of ['(Company)', '(MONTHLY REPORT FORMAT FOR OFFICERS AND TEAM HEADS)', '(MAS 30)', '(TOTAL)', '(10,500.00)', '(18,900.00)', '(Page 2 of 2)']) assert.ok(pdf.includes(value), value);
+  assert.match(pdf, /startxref\n\d+\n%%EOF\n$/);
+  assert.equal(masReportFileName(input), 'mas-report-BR-1-2026-12-01-to-2026-12-31.pdf');
+});

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ClipboardCheck, Download, Printer, RefreshCw } from "lucide-react";
+import { ClipboardCheck, Download, FileDown, Printer, RefreshCw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { formatDate as showDate } from "@/lib/date-format";
 import { MAS_WEEK_MAX_DAYS, masReportWeeks, masWeekPlace, type MasLine, type MasRow } from "@/lib/mas-report-rows";
 import { manilaToday } from "@/lib/manila-date";
+import { masReportFileName, masReportPdf } from "@/lib/mas-report-pdf";
 
 type Report = { branch: string; from: string; to: string; officers: string[]; rows: MasRow[]; total: { sales: MasLine; collections: MasLine }; entryCount: number };
 type Result = { success: boolean; message?: string; branches: string[]; officer: string; company: { name: string; address: string }; report: Report | null };
@@ -116,6 +117,18 @@ export default function MasReportPage() {
     URL.revokeObjectURL(link.href);
   }
 
+  // The report as a PDF, as on screen (owner, December 1, 2026; lib/mas-report-pdf.ts).
+  function downloadPdf() {
+    if (!report) return;
+    const input = { company: data?.company ?? { name: "", address: "" }, heading, monthLabel: shown.period === "weekly" ? "WK NO. / MONTH:" : "MONTH:", monthCell, periodText,
+      branch: report.branch, officer: officerName, rows: report.rows, total: report.total, from: report.from, to: report.to, entryCount: report.entryCount };
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([masReportPdf(input) as BlobPart], { type: "application/pdf" }));
+    link.download = masReportFileName(input);
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }
+
   const head = "border border-foreground/70 px-2 py-1.5 text-center font-bold";
   const cell = "border border-foreground/40 px-2 py-1.5 text-center tabular-nums";
   return <section className="mx-auto max-w-7xl space-y-5">
@@ -152,6 +165,7 @@ export default function MasReportPage() {
 
     {report && <Card><CardContent className="space-y-4 p-4 sm:p-6 print:p-0">
       <div className="flex flex-wrap justify-end gap-2 print:hidden">
+        <Button type="button" variant="outline" onClick={downloadPdf}><FileDown className="size-4" />PDF</Button>
         <Button type="button" variant="outline" onClick={downloadCsv}><Download className="size-4" />CSV</Button>
         <Button type="button" variant="outline" onClick={() => window.print()}><Printer className="size-4" />Print</Button>
       </div>
