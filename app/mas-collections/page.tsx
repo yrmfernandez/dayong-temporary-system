@@ -360,8 +360,8 @@ export default function MasCollectionsPage() {
           ? <button key={pick.enrollmentId} id={`batch-${pick.enrollmentId}`} type="button" onClick={() => setOpenId(pick.enrollmentId)} aria-label={`Edit ${account?.memberName ?? "member"}`}
               className={`flex min-h-14 w-full scroll-mt-4 items-center gap-3 rounded-lg border bg-card px-3 py-2 text-left transition-shadow hover:bg-muted/40 ${justAdded === pick.enrollmentId ? "ring-2 ring-primary" : ""} ${problem || (needsWaiver(account, orDate) && !pick.waiver) ? "border-amber-400" : ""}`}>
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-semibold">{account?.memberName ?? "Unknown member"}</span>
-                <span className="block truncate text-xs text-muted-foreground">{plural(pick.months, "month")}{quote ? ` · ${monthsText(quote.monthFrom, quote.monthTo)}` : ""}{account ? ` · ${account.programName}` : ""}</span>
+                <span className="block break-words text-sm font-semibold">{account?.memberName ?? "Unknown member"}</span>
+                <span className="block break-words text-xs text-muted-foreground">{plural(pick.months, "month")}{quote ? ` · ${monthsText(quote.monthFrom, quote.monthTo)}` : ""}{account ? ` · ${account.programName}` : ""}</span>
                 {problem ? <span className="block truncate text-xs font-medium text-destructive">{problem}</span>
                   : needsWaiver(account, orDate) && !pick.waiver ? <span className="flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400"><AlertTriangle className="h-3 w-3" /> Tick Waiver</span> : null}
               </span>
@@ -375,8 +375,8 @@ export default function MasCollectionsPage() {
           <CardContent className="space-y-3 p-4">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <p className="flex items-center gap-2"><span className="truncate font-semibold">{account?.memberName ?? "Unknown member"}</span>{justAdded === pick.enrollmentId && <Badge className="shrink-0">Added</Badge>}</p>
-                <p className="truncate text-xs text-muted-foreground">{account ? `${account.memberNumber} · ${account.programName}` : ""} · OR date {formatDate(orDate)}</p>
+                <p className="flex items-start gap-2"><span className="min-w-0 break-words font-semibold">{account?.memberName ?? "Unknown member"}</span>{justAdded === pick.enrollmentId && <Badge className="shrink-0">Added</Badge>}</p>
+                <p className="break-words text-xs text-muted-foreground">{account ? `${account.memberNumber} · ${account.programName}` : ""} · OR date {formatDate(orDate)}</p>
               </div>
               <div className="flex shrink-0 items-center">
                 <Button type="button" variant="ghost" size="icon" className="h-10 w-10" aria-label={`Remove ${account?.memberName ?? "member"}`} onClick={() => remove(pick.enrollmentId)}><Trash2 className="h-5 w-5" /></Button>
@@ -443,13 +443,14 @@ export default function MasCollectionsPage() {
       </CardHeader>
       <CardContent>
         {listed.length ? <ul className="divide-y">
+          {/* Names wrap, never cut off: on a phone a cut name hid JR. or SR. (owner, December 1, 2026). */}
           {listed.map((account) => {
             const inBatch = batch.some((pick) => pick.enrollmentId === account.id);
             const waiting = Boolean(account.pendingIn);
             return <li key={account.id} className={`flex items-center gap-3 py-3 ${inBatch || waiting ? "opacity-70" : ""}`}>
               <div className="min-w-0 flex-1">
-                <p className="flex items-center gap-2"><span className="truncate font-semibold">{account.memberName}</span><Badge className={`shrink-0 border font-mono text-[10px] ${mamStatusClass(account.status)}`}>{account.status}</Badge></p>
-                <p className="truncate text-xs text-muted-foreground">{account.memberNumber} · {account.programName} · {formatPeso(monthlyPay(account))}/month{manyBranches && !filterBranch ? ` · ${account.branch}` : ""}{assigned ? ` · ${account.mas}` : ""}</p>
+                <p className="flex items-start gap-2"><span className="min-w-0 break-words font-semibold">{account.memberName}</span><Badge className={`shrink-0 border font-mono text-[10px] ${mamStatusClass(account.status)}`}>{account.status}</Badge></p>
+                <p className="break-words text-xs text-muted-foreground">{account.memberNumber} · {account.programName} · {formatPeso(monthlyPay(account))}/month{manyBranches && !filterBranch ? ` · ${account.branch}` : ""}{assigned ? ` · ${account.mas}` : ""}</p>
                 {account.blocked ? <p className="text-xs text-destructive">{account.blocked}</p> : <p className="text-xs text-muted-foreground">Next month due {formatMonth(account.nextMonth)}{account.unpaidMonths > 1 ? ` · ${account.unpaidMonths} months behind` : ""}</p>}
                 {!account.blocked && account.temporarilySuspended && <p className="flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400"><AlertTriangle className="h-3 w-3" /> Suspended: Waiver needed · forfeits {formatDate(account.forfeitedAt)}</p>}
               </div>
@@ -585,7 +586,7 @@ function MySubmissions({ submissions: all }: { submissions: Submission[] }) {
               <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium">See the {plural(submission.entries.length, "member")}</summary>
               <ul className="divide-y border-t">
                 {submission.entries.map((entry, index) => <li key={`${entry.enrollmentId}-${index}`} className="space-y-1 px-3 py-2">
-                  <p className="flex items-baseline justify-between gap-2"><span className="truncate font-medium">{entry.memberName}</span><span className="shrink-0 font-semibold tabular-nums">{formatPeso(entry.amount)}</span></p>
+                  <p className="flex items-baseline justify-between gap-2"><span className="min-w-0 break-words font-medium">{entry.memberName}</span><span className="shrink-0 font-semibold tabular-nums">{formatPeso(entry.amount)}</span></p>
                   <p className="text-xs text-muted-foreground">{entry.programName} · {plural(entry.months, "month")}{entry.monthFrom ? ` (${monthsText(entry.monthFrom, entry.monthTo)})` : ""}{entry.waiver ? " · Waiver" : ""}</p>
                   <p className="flex justify-between gap-2 text-xs tabular-nums"><span className="text-emerald-700 dark:text-emerald-400">Incentive {formatPeso(entry.incentive)}</span><span>To remit {formatPeso(entry.remittance)}</span></p>
                 </li>)}

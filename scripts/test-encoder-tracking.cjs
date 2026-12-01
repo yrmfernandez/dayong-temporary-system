@@ -31,6 +31,11 @@ beforeEach(async () => {
   await pglite.exec('truncate search.collection_text');
   globalThis.dayongTestStorage.clear();
 });
+/**
+ * The signed-in clerk of harness() as an employee, as on production: from December 1, 2026 a bank or e-wallet batch
+ * records a Bank Deposits row, which must point to an employee. For tests that save such a batch.
+ */
+const seedClerk = () => seed('employees', [{ employee_id: 'DPE-0001', full_name: '=encoder' }], { skipExisting: true });
 /** Inserts rows (objects keyed by column name) into a database table. */
 async function seed(table, rows, { skipExisting = false } = {}) {
   for (const row of rows) {
@@ -867,6 +872,7 @@ test('Programs → Transfer members moves, merges or leaves each account', async
 });
 
 test('Transfer members to a program with a different pay counts each receipt again in the new monthly pay', async () => {
+  await seedClerk();
   const h = harness({ userId: 'USR-9', employeeId: 'DPE-9', name: 'admin', roleNames: ['Administrator'], permissions: { manageUsers: true } });
   await seed('programs', [{ program_id: 'DP-300', program_name: 'D-300', base_pay: 300 }, { program_id: 'DP-150', program_name: 'D-150', base_pay: 150 }, { program_id: 'DP-FLEX', program_name: 'D-210 HG', base_pay: 200, flexible: true }]);
   await seed('members', [1, 2, 3].map((n) => ({ member_id: `MEM-${n}`, member_number: `PH-${n}`, surname: `S${n}`, first_name: 'A' })));
@@ -894,7 +900,10 @@ test('Transfer members to a program with a different pay counts each receipt aga
     ['C2a', 'E2-150', 2, 2, '2026-06', '2026-06', 150], ['C2b', 'E2-150', 3, 4, '2026-07', '2026-08', 300],
     ['C3', 'E3', 2, 4, '2026-07', '2026-09', 450],
   ], 'amounts kept; months = amount / new pay, numbered on by OR date from the DOI');
-  assert.equal((await query("select account_status from member_programs where enrollment_id = 'E1'"))[0].account_status, 'ADV', 'paid through December');
+  // Paid through December 2026: ahead (ADV) before December, up to date (U) in December. It follows today's date, so
+  // it is not checked later (the months themselves are checked above).
+  const manilaMonth = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 7);
+  if (manilaMonth <= '2026-12') assert.equal((await query("select account_status from member_programs where enrollment_id = 'E1'"))[0].account_status, manilaMonth < '2026-12' ? 'ADV' : 'U', 'paid through December');
   assert.equal((await query("select remittance_amount::float8 as share from collections where collection_id = 'C1b'"))[0].share, 400, 'incentives of the new program for four months');
 
   // Into a flexible program: a receipt keeps its months while each gets the minimum, else as many minimums as it holds;
@@ -1175,6 +1184,7 @@ test('New Sales and Collections can be saved after 3:00 PM (Clearing records the
 });
 
 test('Clearing: no encoding without it, and its time is when the cash was received', async () => {
+  await seedClerk();
   const h = harness();
   const rules = h.load('lib/account-rules.ts');
   const today = rules.todayInManila(), month = today.slice(0, 7);
@@ -1246,6 +1256,7 @@ test('Clearing: no encoding without it, and its time is when the cash was receiv
 });
 
 test('collection batch is encoded atomically without creating a remittance', async () => {
+  await seedClerk();
   const h = harness();
   const today = h.load('lib/account-rules.ts').todayInManila();
   const month = today.slice(0, 7);
@@ -3082,6 +3093,7 @@ test('No incentive on one New Sale: the MAS earns nothing on it, it is remitted 
 });
 
 test('No incentive on one collection of a batch: only that one is remitted whole, and a rejected slip keeps it so (October 20, 2026)', async () => {
+  await seedClerk();
   const h = harness();
   const rules = h.load('lib/account-rules.ts');
   const today = rules.todayInManila(), month = today.slice(0, 7);
@@ -3131,6 +3143,7 @@ test('No incentive on one collection of a batch: only that one is remitted whole
 });
 
 test('a Returned Collections batch on the full form: a collection goes to another member of the MAS, new ones join the batch, and Branch and MAS stay (November 6, 2026)', async () => {
+  await seedClerk();
   const h = harness();
   const rules = h.load('lib/account-rules.ts');
   const today = rules.todayInManila(), month = today.slice(0, 7);
@@ -3199,6 +3212,7 @@ test('a Returned Collections batch on the full form: a collection goes to anothe
 });
 
 test('Different incentives: the clerk ticks them on a collection of a MAS batch and types the rate, saved, repriced and undone at that rate (November 9, 2026)', async () => {
+  await seedClerk();
   const h = harness();
   const rules = h.load('lib/account-rules.ts');
   const today = rules.todayInManila(), month = today.slice(0, 7);
@@ -4106,6 +4120,7 @@ test('a flexible program takes any amount from its minimum, counts months as cho
 });
 
 test('a returned Collections batch can be edited by its clerk, and only while it is returned', async () => {
+  await seedClerk();
   const h = harness();
   const rules = h.load('lib/account-rules.ts');
   const today = rules.todayInManila(), month = today.slice(0, 7);
@@ -4461,6 +4476,7 @@ test('a program code is used by one program only', async () => {
 });
 
 test('Collections find the account when its MAS name differs only in capitals', async () => {
+  await seedClerk();
   const h = harness();
   const rules = h.load('lib/account-rules.ts');
   const today = rules.todayInManila(), month = today.slice(0, 7);
@@ -4482,6 +4498,7 @@ test('Collections find the account when its MAS name differs only in capitals', 
 });
 
 test('a Waiver on the first receipt of a suspended account covers its later receipts in the same batch', async () => {
+  await seedClerk();
   const h = harness();
   const rules = h.load('lib/account-rules.ts');
   const today = rules.todayInManila(), month = today.slice(0, 7);
