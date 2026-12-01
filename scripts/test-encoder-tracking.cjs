@@ -7103,10 +7103,20 @@ test('handover rules: method lines, cash from the pieces, merging, how the batch
   assert.match(rules.cleanHandoverLines([{ method: 'GCash', amount: 100, reference: '' }], methods).problem, /GCash reference no/);
   assert.match(rules.cleanHandoverLines([{ method: 'GCash', amount: 0, reference: '1234567' }], methods).problem, /Enter the GCash amount/);
   assert.match(rules.cleanHandoverLines([{ method: 'Bank' }], methods).problem, /not an active remittance method/);
-  assert.match(rules.cleanHandoverLines([{ method: 'GCash', amount: 1, reference: '1234567' }, { method: 'gcash', amount: 1, reference: '7654321' }], methods).problem, /listed twice/);
-  // Cash in it, or two methods: saved as cash (the bank part goes to Bank Deposits); one bank method alone: that method.
+  // Several transfers by one method (December 1, 2026): each on its own line with its own reference no.
+  const twice = rules.cleanHandoverLines([{ method: 'GCash', amount: 1, reference: '1234567' }, { method: 'gcash', amount: 2, reference: '7654321' }], methods);
+  assert.equal(twice.problem, '');
+  assert.deepEqual(twice.lines.map((line) => [line.method, line.amount, line.reference]), [['GCash', 1, '1234567'], ['GCash', 2, '7654321']]);
+  assert.match(rules.cleanHandoverLines([{ method: 'GCash', amount: 1, reference: '1234567' }, { method: 'GCash', amount: 2, reference: '1234567' }], methods).problem, /Reference no\. 1234567 is on two lines/);
+  assert.match(rules.cleanHandoverLines([{ method: 'Cash', counts: { 100: 1 } }, { method: 'Cash', counts: { 100: 1 } }], methods).problem, /Only one cash line/);
+  assert.match(rules.cleanHandoverLines(Array.from({ length: 13 }, (_, at) => ({ method: 'GCash', amount: 1, reference: `100000${at}` })), methods).problem, /12 lines at most/);
+  // Cash in it, or two methods: saved as cash (the bank part goes to Bank Deposits); one bank method alone: that method,
+  // with every reference when it was paid in several transfers (while they fit the reference no. field).
   assert.deepEqual(rules.handoverBatchMethod(clean.lines), { method: 'Cash', reference: '', cash: true });
   assert.deepEqual(rules.handoverBatchMethod([clean.lines[1]]), { method: 'GCash', reference: '1234567', cash: false });
+  assert.deepEqual(rules.handoverBatchMethod(twice.lines), { method: 'GCash', reference: '1234567 / 7654321', cash: false });
+  assert.equal(rules.handoverBatchMethod([...twice.lines, { method: 'Bank', cash: false, amount: 1, reference: '5555555' }]).cash, true, 'two methods: as cash');
+  assert.equal(rules.handoverBatchMethod(Array.from({ length: 12 }, (_, at) => ({ method: 'GCash', cash: false, amount: 1, reference: `REF-0000000${at}` }))).cash, true, 'too many references for the field: as cash');
   // Part of the earlier handover: the same method adds up, cash pieces too.
   const merged = rules.mergeHandoverLines(clean.lines, [{ method: 'Cash', cash: true, amount: 200, reference: '', counts: { 100: 2, 500: 0 } }]);
   assert.deepEqual(merged[0], { method: 'Cash', cash: true, amount: 3200, reference: '', counts: { 500: 2, 1000: 2, 100: 2 } });
@@ -7251,6 +7261,25 @@ test('Mark remitted on either page lists both kinds; a batch marked later as par
     assert.match(saved.body.message, /worked out when its other batch is saved \(1 still to save\)/);
     assert.deepEqual(await query('select count(*)::int as n from turnover_variances'), [{ n: 0 }]);
     assert.deepEqual(await query('select handover_closed_at is null as open from clearings'), [{ open: true }]);
+
+    // Edit while open (December 1, 2026): the summary carries the lines and the methods for the Edit window.
+    const shown = (await call(clerk, handover, 'GET', `/api/mas-handover?clearingId=${clearing.clearing_id}`)).body;
+    assert.deepEqual([shown.handover.lines.length, shown.methods.map((item) => item.name)], [1, ['Cash', 'GCash']]);
+    const edit = (body) => call(clerk, handover, 'PATCH', '/api/mas-handover', { clearingId: clearing.clearing_id, ...body });
+    // The Collections batch is saved as cash: switching the handover to GCash only would save the other batch differently.
+    assert.match((await edit({ lines: [{ method: 'GCash', amount: 630, reference: '1234567' }] })).body.message, /already saved as cash/);
+    assert.match((await edit({ lines: [{ method: 'Cash', counts: {} }] })).body.message, /Count the cash/);
+    const corrected = await edit({ lines: [{ method: 'Cash', counts: { 100: '5', 20: '4' } }, { method: 'GCash', amount: 30, reference: '1111111' }, { method: 'GCash', amount: 20, reference: '2222222' }], note: 'recounted' });
+    assert.equal(corrected.status, 200, JSON.stringify(corrected.body));
+    assert.match(corrected.body.message, /updated: Cash ₱580\.00 .* GCash ₱30\.00 ref 1111111 · GCash ₱20\.00 ref 2222222, received ₱630\.00\. Its time stays/);
+    const [edited] = await query('select amount::float8 as amount, handover_note, cleared_at, jsonb_array_length(handover_lines) as lines from clearings');
+    assert.deepEqual([edited.amount, edited.handover_note, edited.lines], [630, 'recounted', 3]);
+    assert.equal(new Date(edited.cleared_at).getTime(), new Date(clearing.cleared_at).getTime(), 'the time stays');
+    // Another clerk's branch is refused; a closed handover cannot be edited.
+    const other = as({ userId: 'USR-O', employeeId: 'DPE-0009', name: 'Other', roleNames: ['Entry Clerk'], permissions: {} });
+    assert.match((await call(other, handover, 'PATCH', '/api/mas-handover', { clearingId: clearing.clearing_id, lines: [{ method: 'Cash', counts: { 100: '1' } }] })).body.message, /not assigned to as Entry Clerk/);
+    await query("update clearings set handover_closed_at = now()");
+    assert.match((await edit({ lines: [{ method: 'Cash', counts: { 100: '1' } }] })).body.message, /can no longer be edited/);
   } finally { delete globalThis.dayongHandoverStart; }
 });
 

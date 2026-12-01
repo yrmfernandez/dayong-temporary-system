@@ -52,6 +52,11 @@ function saleIncentiveOf(card: Record<string, unknown>, programs: Awaited<Return
   } catch { return 0; }
 }
 
+/** The active remittance methods the window offers. */
+export async function activeHandoverMethods(): Promise<HandoverMethod[]> {
+  return (await getPaymentMethods()).filter((item) => item.status === "active").map((item) => ({ name: item.name, isCash: item.isCash, requiresReference: item.requiresReference }));
+}
+
 /** What the window lists: the MAS's batches still waiting to be remitted in the branch, today's handovers, the methods. */
 export async function handoverOptions(user: SessionUser, employeeId: string, branchId: string) {
   const scope = await reviewBranches(user);
@@ -138,6 +143,38 @@ export async function markHandover(user: SessionUser, input: { employeeId?: unkn
     ];
     if (updated.length !== picked.length) throw new Error("A batch was just marked remitted, saved or rejected by someone else. Nothing was recorded; open the window again.");
     return { clearingId, remittedAt: manilaStamp(clearedAt), mas: options.mas, batches: picked.length, kinds, received, expected, estimate };
+  });
+}
+
+/**
+ * Corrects a handover's method lines, cash count and note (owner, December 1, 2026: "allow entry clerks to edit it"),
+ * while it is open: once its last batch is saved the short or over and any bank lines are recorded, so it is closed.
+ * The time stays (it decides the incentive) and so do the batches. When a batch is already saved under it, the method
+ * the batches take (handoverBatchMethod) cannot change, or that batch would disagree with the others.
+ */
+export async function editHandover(user: SessionUser, input: { clearingId?: unknown; lines?: unknown; note?: unknown }) {
+  const clearingId = text(input.clearingId), note = text(input.note);
+  const [active, branches, scope] = await Promise.all([activeHandoverMethods(), getBranches(), reviewBranches(user)]);
+  const { lines, problem } = cleanHandoverLines(input.lines, active);
+  if (problem) throw new Error(problem);
+  if (note.length > HANDOVER_NOTE_MAX) throw new Error(`The note must be ${HANDOVER_NOTE_MAX} characters or fewer.`);
+  const { clearings } = schema;
+  return inTransaction(async () => {
+    const [row] = await currentDb().select().from(clearings).where(eq(clearings.clearing_id, clearingId)).for("update");
+    const before = storedHandoverLines(row?.handover_lines);
+    if (!row || row.status === "Removed" || !before.length) throw new Error("Handover not found, or it was not counted at Mark remitted.");
+    const branch = branches.find((item) => text(item.name).toLowerCase() === text(row.branch).toLowerCase());
+    if (scope && (!branch || !scope.includes(branch.id))) throw new Error("This handover is in a branch you are not assigned to as Entry Clerk.");
+    if (row.handover_closed_at) throw new Error(`The ${manilaStamp(row.cleared_at).slice(11)} handover was already counted and closed when its last batch was saved, so it can no longer be edited. Correct the short or over in Remittances (Discrepancy).`);
+    const [saved] = rowsOf<{ count: number }>(await currentDb().execute(sql`select count(*)::int as count from (
+      select submission_id from sale_submissions where clearing_id = ${row.clearing_id} and status = 'Saved'
+      union all select submission_id from collection_submissions where clearing_id = ${row.clearing_id} and status = 'Saved') saved`));
+    const was = handoverBatchMethod(before), now = handoverBatchMethod(lines);
+    if (Number(saved?.count) > 0 && (was.cash !== now.cash || was.method.toLowerCase() !== now.method.toLowerCase() || was.reference !== now.reference)) {
+      throw new Error(`A batch of this handover is already saved as ${was.cash ? "cash" : `${was.method}${was.reference ? ` ref ${was.reference}` : ""}`}. The change would save the other batches ${now.cash ? "as cash" : `as ${now.method}${now.reference ? ` ref ${now.reference}` : ""}`}: keep the same payment, or edit the saved batch first.`);
+    }
+    await currentDb().update(clearings).set({ handover_lines: lines, handover_note: note || null, amount: handoverReceived(lines) }).where(eq(clearings.clearing_id, row.clearing_id));
+    return { clearingId: row.clearing_id, at: manilaStamp(row.cleared_at), received: handoverReceived(lines), text: handoverText(lines), before: handoverText(before) };
   });
 }
 
