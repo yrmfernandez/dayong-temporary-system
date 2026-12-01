@@ -34,6 +34,13 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Review and save: the handover box covered the collections (2026-12-01)
+
+- **Reported (owner, screenshot):** on Collections, a batch remitted with three payments (two Bank Transfer and Cash): the handover box (every payment, Edit, the explanation) and the Reviewing message made the save bar so tall it covered the collections, on a PC and on a phone.
+- **Found:** the save bar sticks to the bottom of the entries panel, which on a PC is the screen height less the header; the box listed every payment and two lines of explanation.
+- **Done:** `components/mark-remitted-dialog.tsx` `HandoverSaveBar`: one line, Handover 13:08 · received ₱17,100.00 · 3 payments, with **Details** (each payment with its reference, and the explanation) and **Edit**; a closed handover still shows everything (a warning). `app/collections/page.tsx`: the save bar is at most 40% of the screen (scrolls inside beyond that) and the message is smaller; `components/new-sales-form.tsx`: the same cap. Type check, lint and build pass; not tried in a browser; no migration.
+- **Status:** done: the fix, docs; in progress: none; to do: owner pushes and opens a remitted batch on Collections and New Sales on a PC and a phone.
+
 ### Mark remitted: Edit a handover, several transfers, deposits or GCash (2026-12-01)
 
 - **Asked (owner):** in Mark remitted, allow Entry Clerks to edit it; and a MAS sometimes pays by several bank transfers, deposits or GCash.

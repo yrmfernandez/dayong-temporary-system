@@ -348,16 +348,27 @@ export function HandoverSaveBar({ handover, className = "" }: { handover: Handov
   // Full width and wrapping: in a row of the save bar it must not take its text's width and squeeze the totals.
   const [editing, setEditing] = useState(false);
   const [message, setMessage] = useState("");
+  // Compact (owner, December 1, 2026: on a phone the box covered the collections): one line with the time, received and
+  // how many payments; Details shows each payment and the explanation. A closed handover opens them, as it is a warning.
+  const [open, setOpen] = useState(false);
+  const shown = open || handover.closed;
+  const payments = handover.lines.length;
   return (
-    <div className={`w-full min-w-0 break-words rounded-lg border px-3 py-2 text-sm ${className} ${handover.closed ? "border-red-300 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100" : "bg-muted/40"}`}>
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <p className="min-w-0"><strong>Handover {handover.at.slice(11)}</strong> · {handover.text} · received <strong className="tabular-nums">{peso(handover.received)}</strong></p>
-        {/* Edit while open (owner, December 1, 2026): the methods, cash count and note; the time stays. */}
-        {!handover.closed && <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => { setMessage(""); setEditing(true); }}>Edit</Button>}
+    <div className={`w-full min-w-0 break-words rounded-lg border px-3 py-1.5 text-sm ${className} ${handover.closed ? "border-red-300 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100" : "bg-muted/40"}`}>
+      <div className="flex items-center justify-between gap-2">
+        <p className="min-w-0"><strong>Handover {handover.at.slice(11)}</strong> · received <strong className="tabular-nums">{peso(handover.received)}</strong>{payments > 1 && <span className="text-muted-foreground"> · {payments} payments</span>}</p>
+        <div className="flex shrink-0 gap-1">
+          {!handover.closed && <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" aria-expanded={open} onClick={() => setOpen((value) => !value)}>{open ? "Hide" : "Details"}</Button>}
+          {/* Edit while open (owner, December 1, 2026): the methods, cash count and note; the time stays. */}
+          {!handover.closed && <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => { setMessage(""); setEditing(true); }}>Edit</Button>}
+        </div>
       </div>
-      <p className="text-xs text-muted-foreground">{handover.closed
-        ? "This handover was already counted and closed when its last batch was saved. For more money, mark it remitted as a new handover."
-        : "Counted at Mark remitted: no cash count here. The short or over of the whole handover (New Sales and Collections) is worked out when its last batch is saved."}</p>
+      {shown && <>
+        <ul className="mt-1 space-y-0.5 text-xs">{handover.lines.map((line, index) => <li key={index} className="flex justify-between gap-2"><span className="min-w-0">{line.method}{line.cash ? "" : line.reference ? ` ref ${line.reference}` : ""}</span><span className="tabular-nums">{peso(line.amount)}</span></li>)}</ul>
+        <p className="mt-1 text-xs text-muted-foreground">{handover.closed
+          ? "This handover was already counted and closed when its last batch was saved. For more money, mark it remitted as a new handover."
+          : "Counted at Mark remitted: no cash count here. The short or over of the whole handover (New Sales and Collections) is worked out when its last batch is saved."}</p>
+      </>}
       {message && <p role="status" className="text-xs font-medium text-emerald-700 dark:text-emerald-400">{message}</p>}
       {editing && <EditHandoverWindow handover={handover} onClose={() => setEditing(false)} onDone={(text) => { setEditing(false); setMessage(text); }} />}
     </div>

@@ -2115,7 +2115,8 @@ export default function CollectionsPage() {
 
             {/* SAVE BAR (October 9, 2026): stays at the bottom of the entries panel with the totals, the control total and
                 Save, so a batch is finished without scrolling to the end. */}
-            <div className="sticky bottom-0 z-10 space-y-2 border-t bg-card p-3 shadow-[0_-4px_12px_rgba(0,0,0,0.06)]">
+            {/* At most 40% of the screen (December 1, 2026): a handover and a message made it cover the entries, on a PC and a phone. */}
+            <div className="sticky bottom-0 z-10 max-h-[40dvh] space-y-2 overflow-y-auto border-t bg-card p-3 shadow-[0_-4px_12px_rgba(0,0,0,0.06)]">
               <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
                 <span>Total amount collected <strong className="text-lg tabular-nums">{formatCurrency(totalCollected)}</strong></span>
                 <span className="text-muted-foreground">Total remittance <strong className="tabular-nums text-foreground">{totalDue === null ? "pending" : formatCurrency(totalDue)}</strong></span>
@@ -2123,7 +2124,7 @@ export default function CollectionsPage() {
               </div>
               {!returnedEdit && handover && <HandoverSaveBar handover={handover} />}
               {!returnedEdit && !handover && <ControlTotalField id="control-total" title="The net total the MAS wrote on the turnover sheet: amount collected less incentives, plus Fidelity. Not the total collections, and not copied from the summary." value={controlTotal} onChange={setControlTotal} note={controlTotalNote} onNoteChange={setControlTotalNote} totalRemittance={isCashPayment ? cashDue : totalDue} cash={isCashPayment} counts={cashCounts} onCountsChange={setCashCounts} />}
-              {saveMessage && <div className="rounded-lg border bg-muted/40 px-3 py-2 text-sm">{saveMessage}</div>}
+              {saveMessage && <div className="rounded-lg border bg-muted/40 px-3 py-1.5 text-xs sm:text-sm">{saveMessage}</div>}
               <div className="flex gap-2">
                 <Button type="button" className="flex-1" onClick={async () => { if (showPreview) { void saveCollections(); return; } await alertDialog(COLLECTION_CHECK_REMINDER, { title: "Check every entry before saving", warning: true, confirmLabel: "I have checked every entry" }); setShowPreview(true); }} disabled={saving}>
                   <Save className="mr-2 size-4" />
