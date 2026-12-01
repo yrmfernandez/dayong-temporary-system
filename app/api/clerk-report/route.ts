@@ -7,6 +7,7 @@ import { getEmployees } from "@/lib/employees";
 import { manilaNow } from "@/lib/remittance-deadline";
 import { getReportRemarks } from "@/lib/report-remarks";
 import { addDeposit, editDeposit, saveCashBeg, saveReportNotes, voidDeposit } from "@/lib/clerk-cash";
+import { FINANCE_TURNOVER } from "@/lib/cash-turnover";
 import { listCashCounts, recordCashCount } from "@/lib/cash-position";
 import { depositDayProblem } from "@/lib/deposit-day";
 import { withEncoder } from "@/lib/encoder-context";
@@ -38,6 +39,23 @@ async function masChoices(branchName: string) {
   const branch = branches.find((item) => same(item.name, branchName));
   return employees.filter((employee) => employee.status.toLowerCase() === "active" && (!branch || employee.branchIds.includes(branch.id)))
     .map((employee) => ({ id: employee.id, name: employee.name })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Who in Finance can receive cash remitted to Finance (owner, December 1, 2026: "it should be employee list that have the
+ * finance role"): active employees with an operational role named Finance (any role with "finance" in its name).
+ */
+async function financeChoices() {
+  return (await getEmployees()).filter((employee) => employee.status.toLowerCase() === "active" && employee.roles.some((role) => /finance/i.test(role)))
+    .map((employee) => ({ id: employee.id, name: employee.name })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Refuses cash remitted to Finance whose receiver is not an active Finance employee. */
+async function assertFinanceReceiver(body: Record<string, unknown>) {
+  if (text(body.transferType) !== FINANCE_TURNOVER) return;
+  const choices = await financeChoices();
+  if (!choices.length) throw new Error("No active employee has the Finance role yet. Ask an Administrator to give the Finance role to the employees who receive the cash (Employees), then choose the one who received it.");
+  if (!choices.some((choice) => same(choice.name, body.bankAccount))) throw new Error("Choose who in Finance received the cash from the list (employees with the Finance role).");
 }
 
 /**
@@ -78,7 +96,7 @@ export async function GET(request: Request) {
     const audit = await clerkAuditView(report.encoder.employeeId, kind, report.from);
     // The clerk's cash counts (lib/cash-position.ts), latest first, for the Cash count tab and its status.
     const cashCounts = (await listCashCounts(report.encoder.employeeId, 20)).filter((count) => !branch || count.branch.toLowerCase() === branch.toLowerCase());
-    return Response.json({ success: true, report, period, remarks, canChoose, isOwn, audit, cashCounts, branch: branch || "all", branchChoices, masChoices: isOwn ? await masChoices(branch) : [], clerks: clerks.map((clerk) => ({ employeeId: clerk.employeeId, name: clerk.name, branch: clerk.branch })) }, { headers: { "Cache-Control": "private, no-store" } });
+    return Response.json({ success: true, report, period, remarks, canChoose, isOwn, audit, cashCounts, branch: branch || "all", branchChoices, masChoices: isOwn ? await masChoices(branch) : [], financeChoices: isOwn ? await financeChoices() : [], clerks: clerks.map((clerk) => ({ employeeId: clerk.employeeId, name: clerk.name, branch: clerk.branch })) }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return Response.json({ success: false, message: error instanceof Error ? error.message : "Unable to build the report." }, { status: 400 });
   }
@@ -149,6 +167,7 @@ export const POST = withEncoder(async (request: Request) => {
       case "add-deposit": {
         const dayProblem = depositDayProblem(body);
         if (dayProblem) throw new Error(dayProblem);
+        await assertFinanceReceiver(body);
         const saved = await addDeposit(body, clerk);
         return Response.json({ success: true, message: `Deposit ${saved.id} saved.` });
       }
@@ -183,6 +202,7 @@ export const POST = withEncoder(async (request: Request) => {
       case "edit-deposit": {
         const dayProblem = depositDayProblem(body);
         if (dayProblem) throw new Error(dayProblem);
+        await assertFinanceReceiver(body);
         await editDeposit(String(body.id ?? ""), body, { employeeId: user.employeeId, isAdmin: await canManageUsers() });
         return Response.json({ success: true, message: "Deposit updated." });
       }

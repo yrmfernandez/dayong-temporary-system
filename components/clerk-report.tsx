@@ -25,7 +25,7 @@ import { canRemitWholeAmount, FINANCE_TURNOVER, isFinanceTurnover, remittedOver 
 
 type Kind = "daily" | "weekly" | "monthly" | "yearly";
 type Remark = { id: string; comment: string; createdAt: string; encodedBy: string };
-type Result = { success: boolean; message?: string; report: Report; cashCounts?: CashCount[]; period: PeriodView | null; remarks: Remark[]; canChoose: boolean; isOwn: boolean; audit: ClerkAuditView; branch: string; branchChoices: string[]; masChoices: Array<{ id: string; name: string }>; clerks: Array<{ employeeId: string; name: string; branch: string }> };
+type Result = { success: boolean; message?: string; report: Report; cashCounts?: CashCount[]; period: PeriodView | null; remarks: Remark[]; canChoose: boolean; isOwn: boolean; audit: ClerkAuditView; branch: string; branchChoices: string[]; masChoices: Array<{ id: string; name: string }>; financeChoices?: Array<{ id: string; name: string }>; clerks: Array<{ employeeId: string; name: string; branch: string }> };
 
 const money = (value: number) => (value ? new Intl.NumberFormat("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value) : "-");
 // Moving a day, a week, a month or a year back or forward (Previous / Next, owner, November 26, 2026).
@@ -286,7 +286,7 @@ export function ClerkReport({ kind, review = false, employeeId: fixedEmployee, d
 
       {report && editable && data?.branch !== "all" && <RecordPanel key={`${report.kind}-${report.from}-${report.branch}-${editingDeposit?.id ?? ""}-${editingFidelity?.id ?? ""}-${editingExpense?.id ?? ""}`} report={report} cashCounts={data?.cashCounts ?? []} act={act} saved={saved} saving={saving} editing={editingDeposit} onEditDone={() => setEditingDeposit(null)}
         editingExpense={editingExpense} onExpenseDone={() => setEditingExpense(null)}
-        masChoices={data?.masChoices ?? []} editingFidelity={editingFidelity} onFidelityDone={() => setEditingFidelity(null)} financeRequest={financeRequest} />}
+        masChoices={data?.masChoices ?? []} financeChoices={data?.financeChoices ?? []} editingFidelity={editingFidelity} onFidelityDone={() => setEditingFidelity(null)} financeRequest={financeRequest} />}
       {report && editable && data?.branch === "all" && <p className="rounded-lg border bg-muted/40 px-4 py-3 text-sm print:hidden">Choose one branch to record expenses, deposits, Cash Beg and notes for it.</p>}
 
       {report && (
@@ -772,9 +772,9 @@ function expenseForm(item: Report["expenses"][number]) {
   return { category: account.choice, categoryOther: account.other, date: item.date, amount: String(item.amount), receiptNumber: item.receipt, payee: item.payee, description: item.purpose, remarks: item.remarks, approvedBy: approver.choice, approvedByOther: approver.other };
 }
 
-function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDone, masChoices, editingFidelity, onFidelityDone, editingExpense, onExpenseDone, financeRequest = 0 }: { report: Report; cashCounts: CashCount[]; act: (body: Record<string, unknown>) => Promise<boolean>; saved: { ok: boolean; text: string } | null; saving: boolean; editing: Report["deposits"][number] | null; onEditDone: () => void;
+function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDone, masChoices, financeChoices = [], editingFidelity, onFidelityDone, editingExpense, onExpenseDone, financeRequest = 0 }: { report: Report; cashCounts: CashCount[]; act: (body: Record<string, unknown>) => Promise<boolean>; saved: { ok: boolean; text: string } | null; saving: boolean; editing: Report["deposits"][number] | null; onEditDone: () => void;
   editingExpense: Report["expenses"][number] | null; onExpenseDone: () => void;
-  masChoices: Array<{ id: string; name: string }>; editingFidelity: Report["fidelitySlips"][number] | null; onFidelityDone: () => void; financeRequest?: number }) {
+  masChoices: Array<{ id: string; name: string }>; financeChoices?: Array<{ id: string; name: string }>; editingFidelity: Report["fidelitySlips"][number] | null; onFidelityDone: () => void; financeRequest?: number }) {
   const today = manilaToday();
   const inPeriod = today >= report.from && today <= report.to ? today : report.to;
   const [expense, setExpense] = useState(editingExpense ? expenseForm(editingExpense) : { category: "Transportation", categoryOther: "", date: inPeriod, amount: "", receiptNumber: "", payee: "", description: "", remarks: "", approvedBy: "VP Finance", approvedByOther: "" });
@@ -810,6 +810,8 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
     if (!editingTurnover) setTurnover((current) => ({ ...current, date: report.from === report.to ? report.from : report.to, amount: remainingText, receivedBy: current.receivedBy || lastFinanceReceiver() }));
   }
   const textarea = "min-h-20 w-full rounded-md border bg-background p-2 text-sm";
+  // Received by is an employee with the Finance role (owner, December 1, 2026); a name typed before then is chosen again.
+  const financeReceiver = financeChoices.find((choice) => choice.name.trim().toLowerCase() === turnover.receivedBy.trim().toLowerCase())?.name ?? "";
   const fin = finWording(report);
   /*
    * More than the cash on hand (owner, November 28, 2026): the cash on hand before this record (an edited one is put
@@ -821,7 +823,7 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
   const turnoverOver = turnover.amount ? remittedOver(turnoverAmount, remainingBefore) : 0;
   const wholeAmount = canRemitWholeAmount(turnoverAmount, turnoverOver);
   async function saveTurnover(wholeAmountAdded: number) {
-    const body = { date: report.from === report.to ? report.from : turnover.date, bankAccount: turnover.receivedBy, amount: turnoverAmount, transferType: FINANCE_TURNOVER, mas: turnover.mas, remarks: turnover.remarks, wholeAmountAdded };
+    const body = { date: report.from === report.to ? report.from : turnover.date, bankAccount: financeReceiver, amount: turnoverAmount, transferType: FINANCE_TURNOVER, mas: turnover.mas, remarks: turnover.remarks, wholeAmountAdded };
     if (editingTurnover) { if (await act({ action: "edit-deposit", id: editingTurnover.id, ...body })) onEditDone(); return; }
     if (await act({ action: "add-deposit", ...body })) { rememberFinanceReceiver(turnover.receivedBy); setTurnover((current) => ({ ...current, amount: "", remarks: "" })); }
   }
@@ -897,18 +899,22 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
             : <Input type="date" min={report.from} max={report.to} value={turnover.date} onChange={(event) => setTurnover({ ...turnover, date: event.target.value })} />}</Field>
           <Field label="Amount"><Input type="number" min="0" step="0.01" placeholder="0.00" value={turnover.amount} onChange={(event) => setTurnover({ ...turnover, amount: event.target.value })} />
             {!editingTurnover && report.cash.remainingCashOnHand > 0 && turnover.amount !== remainingText && <button type="button" className="mt-1 text-xs text-primary underline" onClick={() => setTurnover({ ...turnover, amount: remainingText })}>Use {fin ? "Ending cash on hand" : "Remaining Cash on Hand"} ({money(report.cash.remainingCashOnHand)})</button>}</Field>
-          <Field label="Received by (Finance) *"><Input value={turnover.receivedBy} onChange={(event) => setTurnover({ ...turnover, receivedBy: event.target.value })} placeholder="Who in Finance received the cash" /></Field>
-          <Field label="MAS"><Input list="report-mas" value={turnover.mas} onChange={(event) => setTurnover({ ...turnover, mas: event.target.value })} /></Field>
+          <Field label="Received by (Finance) *"><select className="block h-9 w-full rounded-md border bg-background px-3 text-sm" value={financeReceiver} onChange={(event) => setTurnover({ ...turnover, receivedBy: event.target.value })}>
+            <option value="">{financeChoices.length ? "Choose who in Finance received the cash" : "No employee has the Finance role yet"}</option>
+            {financeChoices.map((choice) => <option key={choice.id} value={choice.name}>{choice.name}</option>)}
+          </select>
+            {!financeChoices.length && <span className="mt-1 block text-xs text-muted-foreground">Ask an Administrator to give the Finance role to the employees who receive the cash (Employees).</span>}</Field>
+          {/* No MAS field (owner, December 1, 2026): cash remitted to Finance is the clerk's, not one MAS's. */}
           <Field label="Remarks" wide><Input value={turnover.remarks} onChange={(event) => setTurnover({ ...turnover, remarks: event.target.value })} placeholder="e.g. Nov 23 collections, acknowledgement no." /></Field>
         </div>
         {turnoverOver > 0 && (wholeAmount
           ? <div role="alert" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
               <p><strong>{money(turnoverAmount)} is {money(turnoverOver)} more than your {fin ? "ending cash on hand" : "Remaining Cash on Hand"} ({money(remainingBefore)}).</strong> If you rounded up and handed Finance the whole amount, press <strong>Remitted whole amount</strong>: the {money(turnoverOver)} is recorded as added, so your cash on hand ends at {money(0)}. Otherwise type {money(remainingBefore)}.</p>
-              <Button type="button" size="sm" disabled={saving || !turnover.receivedBy.trim()} onClick={() => void saveTurnover(turnoverOver)}>Remitted whole amount (+{money(turnoverOver)})</Button>
+              <Button type="button" size="sm" disabled={saving || !financeReceiver} onClick={() => void saveTurnover(turnoverOver)}>Remitted whole amount (+{money(turnoverOver)})</Button>
             </div>
           : <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100"><strong>{money(turnoverAmount)} is {money(turnoverOver)} more than your {fin ? "ending cash on hand" : "Remaining Cash on Hand"} ({money(remainingBefore)}).</strong> Your cash on hand would go below zero. Check the amount, and your entries, expenses and deposits on this report, before saving.</p>)}
         <div className="flex gap-2">
-          <Button type="submit" size="sm" disabled={saving || !turnover.amount || !turnover.receivedBy.trim() || wholeAmount}>{editingTurnover ? "Save changes" : "Save cash to Finance"}</Button>
+          <Button type="submit" size="sm" disabled={saving || !turnover.amount || !financeReceiver || wholeAmount}>{editingTurnover ? "Save changes" : "Save cash to Finance"}</Button>
           {editingTurnover && <Button type="button" size="sm" variant="outline" onClick={onEditDone}>Cancel</Button>}
         </div>
       </form>}

@@ -219,6 +219,20 @@ async function assertFinanceConfirmed(employeeId: string, { start, end }: { star
   const { unconfirmedFinanceProblem, unconfirmedFinanceRemittances } = await import("@/lib/clerk-cash");
   const problem = unconfirmedFinanceProblem(await unconfirmedFinanceRemittances(employeeId, start, end));
   if (problem) throw new Error(problem);
+  await assertCashCountConfirmed(employeeId, { start, end });
+}
+
+/**
+ * Refuses a report from CARRY_START until the clerk has a cash count confirmed by Finance on or before its first day
+ * (owner, December 1, 2026: "if the entry clerk cash count is not confirmed yet, their reports in audit cannot be save",
+ * also for every new Entry Clerk). Without one nothing is carried: the opening cash is the typed Cash Beg or 0.
+ */
+async function assertCashCountConfirmed(employeeId: string, { start, end }: { start: string; end: string }) {
+  const { CARRY_START, confirmedCountsOn } = await import("@/lib/cash-position");
+  if (end < CARRY_START) return;
+  const firstDay = start < CARRY_START ? CARRY_START : start;
+  if ((await confirmedCountsOn(employeeId, firstDay)).size) return;
+  throw new Error(`The clerk has no cash count confirmed by Finance on or before ${formatDate(firstDay)}, so their opening cash is not carried. The clerk records a cash count on the Cash count tab of the clerk's report (dated ${formatDate(firstDay)} or earlier, from ${formatDate(CARRY_START)}), and Finance confirms it in Remittances, Cash counts; then the audit can be saved.`);
 }
 
 export async function saveDailyAudit(input: { date: string; employeeId: string; findings: string; result: string; period?: AuditPeriod; week?: number }) {

@@ -36,6 +36,8 @@ beforeEach(async () => {
  * records a Bank Deposits row, which must point to an employee. For tests that save such a batch.
  */
 const seedClerk = () => seed('employees', [{ employee_id: 'DPE-0001', full_name: '=encoder' }], { skipExisting: true });
+/** A cash count confirmed by Finance: from December 1, 2026 a report's audit is saved or approved only after one (lib/daily-audit.ts). */
+const seedConfirmedCount = (employeeId = 'DPE-0001', branch = 'BR-1', date = '2026-12-01') => seed('cash_counts', [{ count_id: `CNT-${employeeId}-${branch}`, employee_id: employeeId, branch, count_date: date, amount: 0, status: 'Confirmed' }], { skipExisting: true });
 /** Inserts rows (objects keyed by column name) into a database table. */
 async function seed(table, rows, { skipExisting = false } = {}) {
   for (const row of rows) {
@@ -4710,6 +4712,7 @@ test('a turnover sheet short or over still saves, is recorded, sends the slip to
   h.rows['Remittance Methods'] = [[], ['PMT-CASH', 'Cash', true, false, 'active']];
   await seedAccount({ doi: month + '-01' });
   await seed('employees', [{ employee_id: 'DPE-0001', full_name: '=encoder' }]);
+  await seedConfirmedCount();
   const entry = { memberNumber: 'PH-1', programId: 'DP-1', monthFrom: next, monthTo: next, amountCollected: 350, nopFrom: 2, nopTo: 2, orNumber: '3001 C', orDate: today };
   // A DTO batch (no incentive): the entries need ₱350; the turnover sheet says ₱300.
   const batch = { dto: true, branch: 'BR-1', mas: '', accountableEmployeeId: '', dateRemitted: today, collectedBy: 'DTO', paymentMethod: 'Cash', controlTotal: 300, controlTotalNote: 'Member to bring the rest', collections: [entry] };
@@ -4773,6 +4776,7 @@ test('approving an audit approves the report\'s remittances waiting for approval
   h.rows['Remittance Methods'] = [[], ['PMT-CASH', 'Cash', true, false, 'active'], ['PMT-GCASH', 'GCash', false, false, 'active']];
   await seedAccount({ doi: month + '-01' });
   await seed('employees', [{ employee_id: 'DPE-0001', full_name: '=encoder' }]);
+  await seedConfirmedCount();
   const entry = { memberNumber: 'PH-1', programId: 'DP-1', monthFrom: next, monthTo: next, amountCollected: 350, nopFrom: 2, nopTo: 2, orNumber: '3101 C', orDate: today };
   globalThis.dayongClearingNotRequired = false;
   try {
@@ -7288,4 +7292,34 @@ test('Remitted whole amount: cash to Finance rounded up to whole pesos counts th
   assert.deepEqual([day1.cash.collectionNet, day1.cash.wholeAmountAdded, day1.cash.turnedOverToFinance, day1.cash.remainingCashOnHand], [900.53, 0.47, 901, 0], 'ends at zero, not −0.47');
   assert.equal(day1.deposits.find((item) => item.amount === 901).wholeAmountAdded, 0.47);
   assert.equal((await buildClerkReport('daily', '2026-12-02', clerk, 'AGDAO')).cash.cashBeg, 0, 'the next day is carried from zero');
+});
+
+test('from December 1, 2026 an audit waits for a confirmed cash count, and Received by (Finance) is an employee with the Finance role (December 1, 2026)', async () => {
+  const h = harness({ userId: 'USR-3', employeeId: 'MD-3', name: 'Clerk One', roleNames: ['Entry Clerk'], permissions: {} });
+  h.rows.Users = [['user_id', 'employee_id', 'full_name', 'password_hash', 'status', 'created_at', 'role_id'], ['USR-3', 'MD-3', 'Clerk One', 'x', 'active', '', 'R-EC']];
+  h.rows.Roles = [[], ['R-EC', 'Entry Clerk', '', false, false, false, 'active'], ['R-FIN', 'Finance', '', false, false, false, 'active']];
+  h.rows['User Roles'] = [[], ['USR-3', 'R-EC']];
+  h.rows.Employees = [[], ['MD-3', 'Clerk One', 'MATINA', 'Entry Clerk', 'active'], ['MD-8', 'Finance Person', 'TORIL', 'Finance', 'active'], ['MD-9', 'Old Finance', 'TORIL', 'Finance', 'resigned'], ['MD-4', 'A MAS', 'MATINA', 'MAS', 'active']];
+  h.rows.Branches = [[], ['MATINA', 'MATINA', '', '', '', '', '', '', '', '', '', '', 'active']];
+  h.rows['Employee Branches'] = [[]];
+  await h.sync();
+  const audit = h.load('lib/daily-audit.ts');
+  // Before December 1 nothing changes; from it, no confirmed count stops the audit.
+  await assert.rejects(audit.saveDailyAudit({ date: '2026-09-28', employeeId: 'MD-3', findings: '', result: 'With findings' }), /Describe the findings/);
+  await assert.rejects(audit.saveDailyAudit({ date: '2026-12-01', employeeId: 'MD-3', findings: '', result: 'Balanced' }), /no cash count confirmed by Finance on or before Dec 1, 2026/);
+  await seed('cash_counts', [{ count_id: 'CNT-P', employee_id: 'MD-3', branch: 'MATINA', count_date: '2026-12-01', amount: 500, status: 'Pending' }]);
+  await assert.rejects(audit.saveDailyAudit({ date: '2026-12-01', employeeId: 'MD-3', findings: '', result: 'Balanced' }), /no cash count confirmed/, 'a count waiting for Finance does not count');
+  await query("update cash_counts set status = 'Confirmed', count_date = '2026-12-02'");
+  await assert.rejects(audit.saveDailyAudit({ date: '2026-12-01', employeeId: 'MD-3', findings: '', result: 'Balanced' }), /no cash count confirmed/, 'a count after the day does not carry into it');
+  await query("update cash_counts set count_date = '2026-12-01'");
+  assert.equal((await audit.saveDailyAudit({ date: '2026-12-01', employeeId: 'MD-3', findings: '', result: 'Balanced' })).status, 'Draft');
+
+  const report = h.load('app/api/clerk-report/route.ts');
+  const shown = await (await report.GET(new Request('http://localhost/api/clerk-report?kind=daily&date=2026-12-01'))).json();
+  assert.deepEqual(shown.financeChoices, [{ id: 'MD-8', name: 'Finance Person' }], 'active employees with the Finance role only');
+  const finance = (bankAccount) => report.POST(request({ action: 'add-deposit', date: h.load('lib/account-rules.ts').todayInManila(), amount: 100, bankAccount, transferType: 'Turned over to Finance', remarks: '' }));
+  const typed = await (await finance('Someone')).json();
+  assert.match(typed.message, /Choose who in Finance received the cash from the list/);
+  const old = await (await finance('Old Finance')).json();
+  assert.match(old.message, /Choose who in Finance received the cash from the list/, 'a resigned Finance employee is not on the list');
 });
