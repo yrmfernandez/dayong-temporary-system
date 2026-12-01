@@ -6,6 +6,7 @@ import { currentDb, inTransaction, schema, type Transaction } from "@/lib/db";
 import { mergeAccountInto, numberingStart, receiptMonthsAt, receiptMonthsIn, renumber, repriceCollections, repriceSales, type NumberingStart } from "@/lib/entry-edit";
 import { entryKey, recordedApplicationNumbers, recordedOrNumbers } from "@/lib/duplicate-entries";
 import { DOI_TIME_MESSAGE, INCOMPLETE_APPLICATION_MESSAGE, isDoiTime, isIncompleteApplicationNumber } from "@/lib/entry-controls";
+import { getEmployees } from "@/lib/employees";
 import { getBranches, getPrograms } from "@/lib/google-sheets-data";
 import { ageOn, ageRestrictionError } from "@/lib/program-age";
 import { fixedNewSaleAmount } from "@/lib/program-amount-lock";
@@ -536,6 +537,18 @@ export async function programChoices() {
 /** Active branch names, for a new account's branch (Insert New Sale). */
 export async function branchChoices() {
   return (await getBranches()).filter((branch) => text(branch.status).toLowerCase() !== "inactive").map((branch) => branch.name).filter(Boolean).sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * The MAS a new account can have (owner, December 1, 2026: the MAS was a text field): active employees with MAS duty at the
+ * branch, by name, as accounts store it. The page also offers a typed name for an old record's MAS no longer employed.
+ */
+export async function masChoicesFor(branchName: string) {
+  const [employees, branches] = await Promise.all([getEmployees(), getBranches()]);
+  const branch = branches.find((item) => item.name.trim().toLowerCase() === text(branchName).toLowerCase());
+  if (!branch) return [];
+  return employees.filter((employee) => employee.status.toLowerCase() === "active" && employee.masBranchIds.includes(branch.id))
+    .map((employee) => employee.name).filter(Boolean).sort((a, b) => a.localeCompare(b));
 }
 
 /** Which accounts of the member are in which program, to show where merges join accounts. */

@@ -3,7 +3,7 @@ import { getSessionUser } from "@/lib/auth-server";
 import { refuseOnDayOff } from "@/lib/day-off";
 import { withEncoder } from "@/lib/encoder-context";
 import { orNoLetterConfirmed } from "@/lib/or-no-letter";
-import { addMember, branchChoices, fixCoverage, getMemberForCorrection, programChoices, insertNewSale, insertReceipt, mergeMembers, moveReceipts, removeReceipts, searchMembers, sharedPrograms, splitMember } from "@/lib/member-corrections";
+import { addMember, branchChoices, masChoicesFor, fixCoverage, getMemberForCorrection, programChoices, insertNewSale, insertReceipt, mergeMembers, moveReceipts, removeReceipts, searchMembers, sharedPrograms, splitMember } from "@/lib/member-corrections";
 
 /** IT and Administrators with the Member Corrections page (Roles → Page access may take it away). */
 async function allowedUser() {
@@ -22,6 +22,8 @@ export async function GET(request: Request) {
     if (params.get("programs")) return Response.json({ success: true, programs: await programChoices() });
     // Branches for Insert New Sale → a new account in another program.
     if (params.get("branches")) return Response.json({ success: true, branches: await branchChoices() });
+    // The branch's MAS for a new account (Add member, Insert New Sale).
+    if (params.has("mas")) return Response.json({ success: true, mas: await masChoicesFor(params.get("mas") ?? "") });
     if (params.get("keep") && params.get("other")) return Response.json({ success: true, shared: await sharedPrograms(params.get("keep") ?? "", params.get("other") ?? "") });
     return Response.json({ success: true, members: await searchMembers(params.get("q") ?? "") }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {

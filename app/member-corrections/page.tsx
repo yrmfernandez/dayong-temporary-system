@@ -302,17 +302,20 @@ function ToolPanel({ tool, member, onSaved }: { tool: Tool; member: Member; onSa
         <div className="space-y-1"><Label htmlFor="sale-doi">DOI</Label><Input id="sale-doi" type="date" max={manilaToday()} value={form.saleDoi ?? ""} onChange={(event) => set("saleDoi", event.target.value)} /></div>
         <div className="space-y-1"><Label htmlFor="sale-doi-time">DOI time (optional)</Label><Input id="sale-doi-time" type="time" value={form.saleDoiTime ?? ""} onChange={(event) => set("saleDoiTime", event.target.value)} /></div>
         <div className="space-y-1"><Label htmlFor="sale-branch">Branch</Label>
-          <select id="sale-branch" className={field} value={form.saleBranch ?? accounts[0]?.branch ?? ""} onChange={(event) => set("saleBranch", event.target.value)}><option value="">Choose the branch</option>
+          <select id="sale-branch" className={field} value={form.saleBranch ?? accounts[0]?.branch ?? ""} onChange={(event) => { setForm((current) => ({ ...current, saleBranch: event.target.value, saleMas: "" })); setPreview(null); }}><option value="">Choose the branch</option>
             {branchChoices.map((name) => <option key={name} value={name}>{name}</option>)}</select></div>
+        <div className="space-y-1"><Label htmlFor="sale-mas">MAS</Label>
+          <MasSelect id="sale-mas" branch={form.saleBranch ?? accounts[0]?.branch ?? ""} value={form.saleMas ?? ""} onChange={(name) => set("saleMas", name)} empty={accounts[0]?.mas ? `Same as the first account (${accounts[0].mas})` : "Choose the MAS"} /></div>
       </div> : account && <div className="space-y-1"><Label htmlFor="sale-account">Account</Label>
-        <select id="sale-account" className={field} value={accountId} onChange={(event) => { setAccountId(event.target.value); setPreview(null); }}>
+        <select id="sale-account" className={field} value={accountId} onChange={(event) => { setAccountId(event.target.value); setForm((current) => ({ ...current, saleMas: "" })); setPreview(null); }}>
           {saleless.map((item) => <option key={item.id} value={item.id}>{item.program} · {item.id} ({item.status || "NS"}, DOI {showDate(item.doi)}, {item.receipts.length} receipts)</option>)}
         </select></div>}
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1"><Label htmlFor="sale-app">Application number</Label><Input id="sale-app" placeholder="as on the application form" value={form.applicationNo ?? ""} onChange={(event) => set("applicationNo", event.target.value)} /></div>
         <div className="space-y-1"><Label htmlFor="sale-amount">Amount paid</Label><Input id="sale-amount" type="number" min="0.01" step="0.01" placeholder={!saleToNew && account?.saleAmount != null ? `${account.saleAmount} (on the account)` : "the program's New Sale amount"} value={form.saleAmount ?? ""} onChange={(event) => set("saleAmount", event.target.value)} /></div>
         <div className="space-y-1"><Label htmlFor="sale-remitted">Date remitted</Label><Input id="sale-remitted" type="date" min={saleToNew ? form.saleDoi : account?.doi} max={manilaToday()} value={form.saleRemitted ?? ""} onChange={(event) => set("saleRemitted", event.target.value)} /></div>
-        <div className="space-y-1"><Label htmlFor="sale-mas">MAS</Label><Input id="sale-mas" placeholder={(saleToNew ? accounts[0]?.mas : account?.mas) ?? "MAS name"} value={form.saleMas ?? ""} onChange={(event) => set("saleMas", event.target.value)} /></div>
+        {!saleToNew && account && <div className="space-y-1"><Label htmlFor="sale-mas-account">MAS</Label>
+          <MasSelect id="sale-mas-account" branch={account.branch} value={form.saleMas ?? ""} onChange={(name) => set("saleMas", name)} empty={account.mas ? `Same as the account (${account.mas})` : "Choose the MAS"} /></div>}
       </div>
       <p className="text-xs text-muted-foreground">{saleToNew
         ? "A new account is created in the chosen program with this DOI, branch and MAS (blank MAS: the member's first account's), and its New Sale with it. Blank amount: the program's New Sale amount (fixed unless editing is allowed in Programs). Blank date remitted: the DOI. Its receipts can then be added with Insert missing receipt."
@@ -395,6 +398,39 @@ function PreviewSave({ preview, reason, setReason, busy, onSave }: { preview: Re
 }
 
 const CIVIL_STATUSES = ["Single", "Married", "Widowed", "Separated", "Live-in"];
+const TYPED_MAS = "__typed";
+
+/**
+ * The MAS of a new account (owner, December 1, 2026: it was a text field): the active employees of the chosen branch,
+ * or "Not in the list" to type the name of an old record's MAS who is no longer employed. The value is the MAS name.
+ */
+function MasSelect({ id, branch, value, onChange, empty }: { id: string; branch: string; value: string; onChange: (name: string) => void; empty: string }) {
+  // The list is kept with the branch it was loaded for, so another branch shows nothing until its own list arrives.
+  const [loaded, setLoaded] = useState<{ branch: string; names: string[] }>({ branch: "", names: [] });
+  const names = loaded.branch === branch ? loaded.names : [];
+  const [typing, setTyping] = useState(false);
+  useEffect(() => {
+    if (!branch) return;
+    const controller = new AbortController();
+    fetch(`/api/member-corrections?mas=${encodeURIComponent(branch)}`, { cache: "no-store", signal: controller.signal })
+      .then((response) => response.json()).then((result) => setLoaded({ branch, names: result.mas ?? [] })).catch(() => undefined);
+    return () => controller.abort();
+  }, [branch]);
+  const typed = typing || Boolean(value && names.length && !names.includes(value));
+  return <div className="space-y-2">
+    <select id={id} className={field} value={typed ? TYPED_MAS : value} disabled={!branch} onChange={(event) => {
+      const picked = event.target.value;
+      setTyping(picked === TYPED_MAS);
+      onChange(picked === TYPED_MAS ? "" : picked);
+    }}>
+      <option value="">{branch ? empty : "Choose the branch first"}</option>
+      {names.map((name) => <option key={name} value={name}>{name}</option>)}
+      {branch && <option value={TYPED_MAS}>Not in the list (type the name)</option>}
+    </select>
+    {typed && <Input aria-label="MAS name" placeholder="MAS name as on the record" value={value} onChange={(event) => onChange(event.target.value)} />}
+    {branch && !names.length && !typed && <p className="text-xs text-muted-foreground">No active employee is assigned to {branch}.</p>}
+  </div>;
+}
 
 /**
  * Add member (owner, December 1, 2026): a member missing from the system who already has a record. Their details,
@@ -452,7 +488,11 @@ function AddMemberPanel({ onAdded }: { onAdded: (memberId: string) => void }) {
       <div className="grid gap-3 sm:grid-cols-3">
         {choice("program", "Program *", programs.map((item) => [item.id, `${item.name} · ${formatPeso(item.rate)}`]), "Choose the program")}
         {text("doi", "DOI *", { type: "date", max: manilaToday() })}{text("doiTime", "DOI time (optional)", { type: "time" })}
-        {choice("branch", "Branch *", branches.map((name) => [name, name]), "Choose the branch")}{text("mas", "MAS *", { placeholder: "MAS name" })}{text("applicationNo", "Application number *", { placeholder: "as on the application form" })}
+        <div className="space-y-1"><Label htmlFor="add-branch">Branch *</Label>
+          <select id="add-branch" className={field} value={form.branch ?? ""} onChange={(event) => { setForm((current) => ({ ...current, branch: event.target.value, mas: "" })); setPreview(null); }}>
+            <option value="">Choose the branch</option>{branches.map((name) => <option key={name} value={name}>{name}</option>)}</select></div>
+        <div className="space-y-1"><Label htmlFor="add-mas">MAS *</Label><MasSelect id="add-mas" branch={form.branch ?? ""} value={form.mas ?? ""} onChange={(name) => set("mas", name)} empty="Choose the MAS" /></div>
+        {text("applicationNo", "Application number *", { placeholder: "as on the application form" })}
         {text("amount", "Amount paid", { type: "number", min: "0.01", step: "0.01", placeholder: "the program's New Sale amount" })}{text("dateRemitted", "Date remitted", { type: "date", min: form.doi, max: manilaToday() })}
       </div>
       <p className="text-xs text-muted-foreground">Blank amount: the program&apos;s New Sale amount (fixed unless editing is allowed in Programs). Blank date remitted: the DOI. A member with the same name and birthdate already on record is refused: open them under Correct member and use Insert New Sale.</p>

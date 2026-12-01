@@ -5619,7 +5619,12 @@ test('Member Corrections: add a member who already has a record, with the first 
   await seedCorrectionMember();
   await pglite.query("update members set birthdate = '1980-05-05' where member_id = 'MEM-1'");
   await seed('branches', [{ branch_id: 'B1', branch_name_code: 'BR-1', status: 'active' }]);
-  const post = correctionPost(h.load('app/api/member-corrections/route.ts'));
+  const correctionRoute = h.load('app/api/member-corrections/route.ts');
+  const post = correctionPost(correctionRoute);
+  // The MAS is chosen from the branch's active MAS (owner, December 1, 2026: it was a text field).
+  await seed('employees', [{ employee_id: 'DPE-M1', full_name: 'Maria', employment_status: 'Active' }, { employee_id: 'DPE-M2', full_name: 'Clerk Only', employment_status: 'Active' }, { employee_id: 'DPE-M3', full_name: 'Gone', employment_status: 'Resigned' }]);
+  await seed('employee_branches', [{ assignment_id: 'A1', employee_id: 'DPE-M1', branch_id: 'B1' }, { assignment_id: 'A2', employee_id: 'DPE-M2', branch_id: 'B1', mas_duty: false }, { assignment_id: 'A3', employee_id: 'DPE-M3', branch_id: 'B1' }]);
+  assert.deepEqual((await (await correctionRoute.GET(new Request('http://localhost/api/member-corrections?mas=BR-1'))).json()).mas, ['Maria'], 'active employees with MAS duty at the branch');
   const person = { surname: 'Reyes', firstName: 'Lito', middleName: 'Cruz', birthdate: '1975-03-04', gender: 'Male', civilStatus: 'Married', contact: '09170000000', address: 'Purok 2', claimantName: 'Nena Reyes' };
   const add = { tool: 'add', input: { person, newProgramId: 'DP-350', doi: '2026-06-01', branch: 'BR-1', mas: 'Maria', applicationNo: 'APP-ADD-1' } };
 
