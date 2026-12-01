@@ -1,8 +1,9 @@
 "use client";
 
-import { ImagePlus, X } from "lucide-react";
+import { ClipboardPaste, ImagePlus, X } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { pastedImages, PASTE_UNSUPPORTED, readClipboardImages } from "@/components/paste-image";
 import { compressReceiptPhoto } from "@/components/receipt-photo";
 
 export type PickedPhoto = { dataUrl: string; width: number; height: number; bytes: number; name: string };
@@ -21,7 +22,7 @@ export function ReceiptPhotosPicker({ photos, onChange, kind, optional = false, 
   // file picker closed, and the browser scrolled the overflow-hidden form card to show it, leaving the card blank
   // below the save bar (owner, October 15, 2026).
   const input = useRef<HTMLInputElement>(null);
-  const add = async (files: FileList | null) => {
+  const add = async (files: FileList | File[] | null) => {
     if (!files?.length) return;
     setBusy(true); setError("");
     const added: PickedPhoto[] = [];
@@ -32,16 +33,29 @@ export function ReceiptPhotosPicker({ photos, onChange, kind, optional = false, 
     onChange([...photos, ...added]);
     setBusy(false);
   };
+  // A copied photo (December 1, 2026; components/paste-image.ts): Paste photo, or Ctrl+V on the box.
+  const paste = async () => {
+    setError("");
+    try { await add(await readClipboardImages()); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : PASTE_UNSUPPORTED); }
+  };
   return (
-    <div className={`min-w-0 space-y-2 rounded-xl border p-3 text-card-foreground ${photos.length || optional ? "bg-card" : "border-amber-300 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/20"}`}>
+    <div tabIndex={0} aria-label="Receipt photos: press Ctrl+V to paste a copied photo"
+      onPaste={(event) => { const files = pastedImages(event); if (!files.length) return; event.preventDefault(); void add(files); }}
+      className={`min-w-0 space-y-2 rounded-xl border p-3 text-card-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${photos.length || optional ? "bg-card" : "border-amber-300 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/20"}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <p className="text-sm font-medium">{title ?? "Receipt photos for this batch"}{optional ? " (optional)" : " *"}</p>
           <p className="text-xs text-muted-foreground">{note ?? <>{optional ? "Paid in cash: no photo is needed (the cash was counted at Clearing). Photos added here are" : "At least one is required; add as many as the batch needs. They are"} attached to every {kind} in this batch.</>}</p>
         </div>
-        <button type="button" disabled={busy} className="inline-flex items-center gap-2 rounded-md border bg-background px-3 py-1.5 text-sm font-medium hover:bg-muted disabled:opacity-60" onClick={() => input.current?.click()}>
-          <ImagePlus className="size-4" />{busy ? "Reading..." : photos.length ? "Add more photos" : "Add photos"}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={busy} className="inline-flex items-center gap-2 rounded-md border bg-background px-3 py-1.5 text-sm font-medium hover:bg-muted disabled:opacity-60" onClick={() => input.current?.click()}>
+            <ImagePlus className="size-4" />{busy ? "Reading..." : photos.length ? "Add more photos" : "Add photos"}
+          </button>
+          <button type="button" disabled={busy} title="Paste a photo you copied (or click this box and press Ctrl+V)" className="inline-flex items-center gap-2 rounded-md border bg-background px-3 py-1.5 text-sm font-medium hover:bg-muted disabled:opacity-60" onClick={() => void paste()}>
+            <ClipboardPaste className="size-4" />Paste photo
+          </button>
+        </div>
         <input ref={input} type="file" accept="image/*" multiple className="hidden" tabIndex={-1} onChange={(event) => { void add(event.target.files); event.target.value = ""; }} />
       </div>
       {photos.length > 0 && <ul className="flex min-w-0 flex-wrap gap-2">

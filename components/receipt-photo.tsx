@@ -1,9 +1,10 @@
 "use client";
 
-import { Camera, ImageIcon, RotateCw, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Camera, ClipboardPaste, ImageIcon, RotateCw, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { pastedImages, PASTE_UNSUPPORTED, readClipboardImages } from "@/components/paste-image";
 import { Button } from "@/components/ui/button";
 
 // Must match MAX_PHOTO_BYTES in lib/receipt-photos.ts (kept here so this file stays browser-only).
@@ -66,11 +67,18 @@ export function ReceiptPhotoUpload({ entryIds, label = "Add receipt photo", repl
   };
 
   return (
-    <span className="inline-flex flex-col gap-1">
+    <span className="inline-flex flex-col gap-1" onPaste={(event) => { const [file] = pastedImages(event); if (!file || busy || !entryIds.length) return; event.preventDefault(); void upload(file); }}>
       <input ref={input} type="file" accept="image/*" capture="environment" className="hidden" onChange={(event) => void upload(event.target.files?.[0])} />
-      <Button type="button" size="sm" variant={replace ? "ghost" : "outline"} disabled={busy || !entryIds.length} onClick={() => input.current?.click()}>
-        <Camera className="size-3.5" />{busy ? "Saving photo..." : replace ? "Replace photo" : label}
-      </Button>
+      <span className="inline-flex flex-wrap gap-1">
+        <Button type="button" size="sm" variant={replace ? "ghost" : "outline"} disabled={busy || !entryIds.length} onClick={() => input.current?.click()}>
+          <Camera className="size-3.5" />{busy ? "Saving photo..." : replace ? "Replace photo" : label}
+        </Button>
+        {/* A copied photo (December 1, 2026; components/paste-image.ts). */}
+        <Button type="button" size="sm" variant="ghost" disabled={busy || !entryIds.length} title="Paste a photo you copied" onClick={async () => {
+          setError("");
+          try { await upload((await readClipboardImages())[0]); } catch (caught) { setError(caught instanceof Error ? caught.message : PASTE_UNSUPPORTED); }
+        }}><ClipboardPaste className="size-3.5" />Paste</Button>
+      </span>
       {error && <span className="max-w-xs text-xs text-red-700">{error}</span>}
     </span>
   );

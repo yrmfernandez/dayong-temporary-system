@@ -34,6 +34,12 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Uploading a photo: a copied photo can be pasted (2026-12-01)
+
+- **Asked (owner):** in uploading a photo, allow a copied photo to be uploaded.
+- **Done:** `components/paste-image.ts` (new): `readClipboardImages` (the clipboard API, for a button) and `pastedImages` (the images of a Ctrl+V paste), with clear messages when nothing is copied, the browser does not allow it, or the button is not supported (then: click the box and press Ctrl+V). Added to every photo upload: `components/receipt-photos-picker.tsx` (receipt photos of New Sales, Collections and expenses: **Paste photo** button, and Ctrl+V on the box), `components/receipt-photo.tsx` `ReceiptPhotoUpload` (Add receipt photo on saved entries: **Paste** beside it, and Ctrl+V), `app/deceased-members/page.tsx` file box (**Paste photo**, and Ctrl+V). A pasted photo goes through the same compression and checks as a chosen one. Type check, lint and build pass; not tried in a browser; no server change; no migration.
+- **Status:** done: the change, docs; in progress: none; to do: owner pushes and tries copying a photo (e.g. from Messenger or a screenshot) and pressing Paste photo on a PC and a phone.
+
 ### Review and save: the handover box covered the collections (2026-12-01)
 
 - **Reported (owner, screenshot):** on Collections, a batch remitted with three payments (two Bank Transfer and Cash): the handover box (every payment, Edit, the explanation) and the Reviewing message made the save bar so tall it covered the collections, on a PC and on a phone.

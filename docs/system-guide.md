@@ -1289,3 +1289,7 @@ These are observed behaviors to keep in mind when reviewing the system; they are
 For a daily review: compare turnover control totals with saved entries, verify receipt photos and dates, clear Pending Approval and check Returned entries, review outstanding cash/deadlines, check missing/late attendance, and resolve Exceptions. For a period review: reconcile operational and cash reports using the same dates/scope, approve clerk audits, verify Fidelity against approved slips and releases, inspect commission records before payroll, and sync account statuses before relying on executive health.
 
 For a deeper code review, open the [code reference](code-reference.md) and follow exported symbols/dependencies. Keep this guide's formulas and limits updated whenever the corresponding source rules change.
+
+## Pasting a copied photo (December 1, 2026)
+
+Every photo upload also takes a photo that was copied (a screenshot, or a photo copied from Messenger, GCash, the gallery or a web page): press **Paste photo** (the browser may ask to allow reading the clipboard), or click the photo box and press **Ctrl+V** (on a phone, press and hold, then Paste). It is on the receipt photos of New Sales, Collections and expenses, on Add receipt photo for saved entries (**Paste**), and on the Deceased Members file box. A pasted photo is compressed and checked like a chosen one. If nothing is copied, or the browser does not allow the button, the message says what to do ([paste-image.ts](../components/paste-image.ts)).
