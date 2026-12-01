@@ -422,11 +422,31 @@ export function NewSalesForm({ mode = "clerk" }: { mode?: "clerk" | "mas" }) {
   const branchId = branches.find((item) => item.name === branch)?.id ?? "";
   // Clerk saves only; a MAS submission has no No incentive choice.
   const noIncentiveOn = (sale: (typeof sales)[number]) => !masMode && sale.noIncentive === true && !cashOnSpotOn(sale);
+  const quoteSaleAt = (sale: NewSale, atBranchId: string) => {
+    const program = programOf(sale);
+    if (!program) return null;
+    return calculateSaleIncentive({ basePay: program.basePay, flexible: program.flexible, maxMonthlyPayment: program.maxMonthlyPayment, registrationFeeRequired: program.registrationFeeRequired, saleIncentiveType: program.saleIncentiveType ?? "", saleIncentiveAmount: program.saleIncentiveAmount ?? 0, incentiveTiers: tiersForBranch(program.incentiveTiers ?? [], atBranchId), cashOnSpot: cashOnSpotOn(sale) }, amountPaidOf(sale));
+  };
+  // My submissions (MAS, owner December 1, 2026): each submission's incentive and what to remit, by the same rule at
+  // its own branch; null while the programs load or when a sale cannot be priced.
+  const quoteSubmission = (submission: SubmissionSummary): SubmissionQuote | null => {
+    let incentive = 0, remittance = 0;
+    const perSale: Array<{ incentive: number; remittance: number }> = [];
+    for (const sale of submission.sales) {
+      try {
+        const quote = quoteSaleAt(sale, submission.branchId);
+        if (!quote) return null;
+        incentive += Math.round(quote.incentive * 100); remittance += Math.round(quote.remittance * 100);
+        perSale.push({ incentive: quote.incentive, remittance: quote.remittance });
+      } catch { return null; }
+    }
+    return { incentive: incentive / 100, remittance: remittance / 100, perSale };
+  };
   const saleQuotes = sales.map((sale) => {
     const program = programOf(sale);
     if (!program) return null;
     try {
-      const quote = calculateSaleIncentive({ basePay: program.basePay, flexible: program.flexible, maxMonthlyPayment: program.maxMonthlyPayment, registrationFeeRequired: program.registrationFeeRequired, saleIncentiveType: program.saleIncentiveType ?? "", saleIncentiveAmount: program.saleIncentiveAmount ?? 0, incentiveTiers: tiersForBranch(program.incentiveTiers ?? [], branchId), cashOnSpot: cashOnSpotOn(sale) }, amountPaidOf(sale));
+      const quote = quoteSaleAt(sale, branchId)!;
       // No incentive (owner, October 20, 2026): remitted whole, as the server saves it.
       if (!noIncentiveOn(sale)) return quote;
       const kept = withoutIncentive(amountPaidOf(sale), quote.remittance);
@@ -1673,7 +1693,7 @@ Is this cash part of that handover?`) ? "same"
       {masMode && <ReturnedSubmissions submissions={submissionList.filter((item) => item.status === "Returned" && item.id !== submissionId)} onOpen={(submission) => void openSubmission(submission)} />}
 
       {masMode && tab === "submitted" ? (
-        <MySubmissions submissions={submissionList} activeId={submissionId} onOpen={(submission, asNew) => void openSubmission(submission, asNew)} />
+        <MySubmissions submissions={submissionList} activeId={submissionId} quoteOf={quoteSubmission} onOpen={(submission, asNew) => void openSubmission(submission, asNew)} />
       ) : tab === "submitted" ? (
         <><MarkRemittedDialog target={handoverTarget} onClose={() => setHandoverTarget(null)} onDone={(text) => { setHandoverTarget(null); setSubmissionError(""); setSaveMessage(text); setSubmissionRevision((value) => value + 1); }} />
         <SubmissionList submissions={submissionBranches.shown} branchPicker={submissionBranches.picker} activeId={submissionId} onOpen={(submission) => void openSubmission(submission)} onRemit={(submission) => void markRemitted(submission)} onReject={(submission) => void rejectSubmission(submission)} onRefresh={() => setSubmissionRevision((value) => value + 1)} onClosed={(text) => { setSubmissionError(""); setSaveMessage(text); setSubmissionRevision((value) => value + 1); }} /></>
@@ -3381,7 +3401,8 @@ const saleName = (sale: NewSale) => [sale.member?.name?.firstName, sale.member?.
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const SAVED_SHOWN = 5;
 
-function MySubmissions({ submissions, activeId, onOpen }: { submissions: SubmissionSummary[]; activeId: string; onOpen: (submission: SubmissionSummary, asNew: boolean) => void }) {
+type SubmissionQuote = { incentive: number; remittance: number; perSale: Array<{ incentive: number; remittance: number }> };
+function MySubmissions({ submissions, activeId, quoteOf, onOpen }: { submissions: SubmissionSummary[]; activeId: string; quoteOf: (submission: SubmissionSummary) => SubmissionQuote | null; onOpen: (submission: SubmissionSummary, asNew: boolean) => void }) {
   const seenRef = useSeenRejections("/api/sale-submissions", submissions.filter((submission) => submission.status === "Rejected" && !submission.rejectionSeen).map((submission) => submission.id).join(","));
   const [show, setShow] = useState<SubmissionGroup | "">("");
   const [search, setSearch] = useState("");
@@ -3395,6 +3416,18 @@ function MySubmissions({ submissions, activeId, onOpen }: { submissions: Submiss
   // The cash still in hand: submitted, not yet received by the clerk.
   const waiting = submissions.filter((submission) => submission.status === "Submitted");
   const waitingTotal = Math.round(waiting.reduce((sum, submission) => sum + submission.totalAmount, 0) * 100) / 100;
+  // A submission past its deadline is remitted whole, with no incentive.
+  const figures = (submission: SubmissionSummary) => {
+    const quote = quoteOf(submission);
+    if (!quote) return null;
+    const forfeited = submission.status === "Submitted" ? Boolean(submission.incentiveDeadline) && now > submission.incentiveDeadline
+      : submission.status === "Remitted" || submission.status === "Saved" ? Boolean(submission.incentiveDeadline && submission.remittedAt && submission.remittedAt > submission.incentiveDeadline) : false;
+    return forfeited ? { ...quote, incentive: 0, remittance: submission.totalAmount, forfeited } : { ...quote, forfeited };
+  };
+  const waitingFigures = waiting.map(figures);
+  const waitingReady = waitingFigures.every(Boolean);
+  const waitingRemit = Math.round(waitingFigures.reduce((sum, item) => sum + (item?.remittance ?? 0), 0) * 100) / 100;
+  const waitingIncentive = Math.round(waitingFigures.reduce((sum, item) => sum + (item?.incentive ?? 0), 0) * 100) / 100;
   const nextDeadline = waiting.map((submission) => submission.incentiveDeadline).filter((deadline) => deadline && deadline >= now).sort()[0] ?? "";
   const anyLate = waiting.some((submission) => submission.incentiveDeadline && now > submission.incentiveDeadline);
 
@@ -3409,6 +3442,7 @@ function MySubmissions({ submissions, activeId, onOpen }: { submissions: Submiss
   const card = (submission: SubmissionSummary) => {
     const pastDeadline = submission.status === "Submitted" && Boolean(submission.incentiveDeadline) && now > submission.incentiveDeadline;
     const late = Boolean(submission.incentiveDeadline && submission.remittedAt > submission.incentiveDeadline);
+    const money = submission.status === "Rejected" ? null : figures(submission);
     return (
       <li key={submission.id} className={`space-y-2 rounded-lg border p-3 text-sm ${submission.id === activeId ? "border-primary bg-primary/5" : submission.status === "Submitted" ? (pastDeadline ? "border-amber-400 dark:border-amber-700" : "border-primary/40") : ""}`}>
         <div className="flex items-start justify-between gap-2">
@@ -3418,6 +3452,12 @@ function MySubmissions({ submissions, activeId, onOpen }: { submissions: Submiss
           </div>
           <Badge variant={tone[submission.status]} className="shrink-0">{label[submission.status]}</Badge>
         </div>
+        {money && <dl className="grid grid-cols-3 gap-2 rounded-md bg-muted/40 p-2 text-center">
+          <div><dt className="text-[11px] text-muted-foreground">Collected</dt><dd className="font-semibold tabular-nums">{formatPeso(submission.totalAmount)}</dd></div>
+          <div><dt className="text-[11px] text-muted-foreground">Your incentive</dt><dd className={`font-semibold tabular-nums ${money.forfeited ? "text-amber-700 line-through dark:text-amber-400" : "text-emerald-700 dark:text-emerald-400"}`}>{formatPeso(money.forfeited ? (quoteOf(submission)?.incentive ?? 0) : money.incentive)}</dd></div>
+          <div><dt className="text-[11px] text-muted-foreground">To remit</dt><dd className="font-semibold tabular-nums">{formatPeso(money.remittance)}</dd></div>
+          {money.forfeited && <p className="col-span-3 text-xs font-medium text-amber-700 dark:text-amber-400">Deadline passed: no incentive, the whole amount is remitted.</p>}
+        </dl>}
         {submission.status === "Submitted" && <p className={pastDeadline ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground"}>
           {submission.incentiveDeadline ? (pastDeadline ? `The ${formatDeadline(submission.incentiveDeadline)} deadline has passed: if you have not handed over the cash yet, the whole amount is remitted.` : <>Hand the cash to the clerk by <strong className="text-foreground">{formatDeadline(submission.incentiveDeadline)}</strong> to keep the incentive.</>) : "Hand the cash to the clerk."} Only the clerk can change it now.
         </p>}
@@ -3429,10 +3469,11 @@ function MySubmissions({ submissions, activeId, onOpen }: { submissions: Submiss
         {submission.sales.length > 0 && <details className="rounded-md border">
           <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium">See the {plural(submission.sales.length, "sale")}</summary>
           <ul className="divide-y border-t">
-            {submission.sales.map((sale, index) => <li key={`${submission.id}-${index}`} className="flex items-baseline justify-between gap-2 px-3 py-2">
-              <span className="min-w-0"><span className="block truncate font-medium">{saleName(sale)}</span>{sale.applicationNumber && <span className="text-xs text-muted-foreground">APP {sale.applicationNumber}</span>}</span>
-              <span className="shrink-0 font-semibold tabular-nums">{formatPeso(Number(sale.program?.amountPaid) || 0)}</span>
-            </li>)}
+            {submission.sales.map((sale, index) => { const each = money && !money.forfeited ? money.perSale[index] : undefined; return <li key={`${submission.id}-${index}`} className="flex items-baseline justify-between gap-2 px-3 py-2">
+              <span className="min-w-0"><span className="block break-words font-medium">{saleName(sale)}</span>{sale.applicationNumber && <span className="text-xs text-muted-foreground">APP {sale.applicationNumber}</span>}</span>
+              <span className="shrink-0 text-right"><span className="block font-semibold tabular-nums">{formatPeso(Number(sale.program?.amountPaid) || 0)}</span>
+                {each && <span className="block text-xs tabular-nums"><span className="text-emerald-700 dark:text-emerald-400">Incentive {formatPeso(each.incentive)}</span> · To remit {formatPeso(each.remittance)}</span>}</span>
+            </li>; })}
           </ul>
         </details>}
         {submission.status === "Returned" && <Button type="button" className="h-11 w-full sm:w-auto" onClick={() => onOpen(submission, false)}>{submission.id === activeId ? "Editing" : "Fix and resubmit"}</Button>}
@@ -3448,6 +3489,10 @@ function MySubmissions({ submissions, activeId, onOpen }: { submissions: Submiss
         <CardContent className="space-y-1 p-4 text-center">
           <p className="text-sm text-muted-foreground">Collected, not yet handed over to the clerk</p>
           <p className="text-3xl font-bold tabular-nums">{formatPeso(waitingTotal)}</p>
+          {waitingReady && <dl className="mx-auto grid max-w-sm grid-cols-2 gap-2 pt-1">
+            <div><dt className="text-xs text-muted-foreground">To remit to the clerk</dt><dd className="text-lg font-bold tabular-nums">{formatPeso(waitingRemit)}</dd></div>
+            <div><dt className="text-xs text-muted-foreground">Your incentive</dt><dd className="text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{formatPeso(waitingIncentive)}</dd></div>
+          </dl>}
           <p className="text-xs text-muted-foreground">{plural(waiting.length, "submission")} not yet remitted</p>
           {nextDeadline && <p className="text-xs text-muted-foreground">Next deadline: <strong className="text-foreground">{formatDeadline(nextDeadline)}</strong></p>}
           {anyLate && <p className="text-xs font-medium text-amber-700 dark:text-amber-400">A deadline has passed: for that submission the whole amount is remitted, with no incentive.</p>}

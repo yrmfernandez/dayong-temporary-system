@@ -34,6 +34,14 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Submit New Sales, My submissions: the MAS sees the incentive and what to remit (2026-12-01)
+
+- **Reported (owner):** on Submit New Sales → My submissions the MAS sees only the total collected, not what to remit or their incentive.
+- **Found:** the server keeps no incentive on a sales submission (it is worked out when the clerk saves); the form worked it out only for the sales being filled.
+- **Done:** `components/new-sales-form.tsx`: `quoteSaleAt` (one sale at a branch, the rule the server saves, `calculateSaleIncentive` with the branch's tiers and cash on spot) is used by the form and by `quoteSubmission` for My submissions. Each card (not Rejected) shows Collected, Your incentive and To remit; past the deadline (not handed over, or received after it) the incentive is struck out and To remit is the whole amount, with a note. See the sales lists each sale's incentive and to remit. The top card adds To remit to the clerk and Your incentive for what is not yet handed over. Fidelity stays on its own line. A saved batch shows the figures worked out from the sales; the clerk's save is what counts (e.g. No incentive ticked by the clerk). No server change.
+- All 377 tests pass; type check, lint and build pass; not tried in a browser; no migration.
+- **Status:** done: the change, docs; in progress: none; to do: owner pushes and checks My submissions as a MAS on a phone (one in time, one past the deadline).
+
 ### Submit Collections: full member names with JR. / SR. on a phone (2026-12-01)
 
 - **Reported (owner):** on a phone, MAS on Submit Collections cannot see members' full names, so they cannot tell a JR. from a SR.
