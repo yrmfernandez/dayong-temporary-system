@@ -2,7 +2,7 @@ import { refuseOnDayOff } from "@/lib/day-off";
 import { canDeleteRecords } from "@/lib/admin-delete";
 import { canManageUsers, getSessionUser } from "@/lib/auth-server";
 import { withEncoder } from "@/lib/encoder-context";
-import { createCashRemittance, decideCashRemittance, getRemittanceDashboard, undoRemittanceApproval } from "@/lib/remittance-workflow";
+import { createCashRemittance, decideCashRemittance, editRemittance, getRemittanceDashboard, undoRemittanceApproval } from "@/lib/remittance-workflow";
 import { canAccessPath, isAdministratorRole, isFinanceFamilyRole } from "@/lib/access-control";
 
 /**
@@ -43,6 +43,24 @@ export const POST = withEncoder(async (request: Request) => {
     return Response.json({ success: true, remittance: result }, { status: 201 });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "Unable to create Remittance." }, { status: 400 });
+  }
+});
+
+/**
+ * The Entry Clerk edits a remittance waiting for approval (owner, December 1, 2026): { remittanceId, actualAmount, reason }.
+ * The clerk who encoded its entries, or an Administrator (lib/remittance-workflow.ts editRemittance).
+ */
+export const PUT = withEncoder(async (request: Request) => {
+  const dayOff = await refuseOnDayOff();
+  if (dayOff) return dayOff;
+  const user = await getSessionUser();
+  if (!user || !canAccessPath(user, "/remittances")) return Response.json({ error: "You do not have access to Remittances." }, { status: 403 });
+  try {
+    const body = await request.json();
+    const result = await editRemittance(String(body.remittanceId ?? "").trim(), { actualAmount: body.actualAmount, reason: body.reason }, { employeeId: user.employeeId, isAdmin: user.roleNames.some(isAdministratorRole) });
+    return Response.json({ success: true, remittance: result });
+  } catch (error) {
+    return Response.json({ error: error instanceof Error ? error.message : "Unable to edit the remittance." }, { status: 400 });
   }
 });
 

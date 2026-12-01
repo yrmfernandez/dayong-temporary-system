@@ -4773,7 +4773,7 @@ test('a turnover sheet short or over still saves, is recorded, sends the slip to
   } finally { globalThis.dayongClearingNotRequired = true; }
 });
 
-test('the Entry Clerk corrects a turnover sheet amount typed wrong, with a reason; the slip follows (December 1, 2026)', async () => {
+test('the Entry Clerk edits a remittance waiting for approval to fix its short or over; the turnover short or over follows (December 1, 2026)', async () => {
   const h = harness();
   const rules = h.load('lib/account-rules.ts');
   const today = rules.todayInManila(), month = today.slice(0, 7);
@@ -4789,36 +4789,41 @@ test('the Entry Clerk corrects a turnover sheet amount typed wrong, with a reaso
   try {
     const saved = await h.load('app/api/collections/route.ts').POST(request({ dto: true, branch: 'BR-1', mas: '', accountableEmployeeId: '', dateRemitted: today, collectedBy: 'DTO', paymentMethod: 'Cash', controlTotal: 300, collections: [entry] }));
     assert.equal(saved.status, 201, JSON.stringify(await saved.clone().json()));
-    const [{ variance_id: id }] = await query('select variance_id from turnover_variances');
-    const correct = async (controlTotal, reason) => { const response = await h.load('app/api/clerk-report/route.ts').POST(request({ action: 'correct-turnover', id, controlTotal, reason, branch: 'BR-1' })); return { status: response.status, body: await response.json() }; };
+    const slipId = (await lastSlip()).id;
+    const edit = async (actualAmount, reason) => { const response = await h.load('app/api/remittances/route.ts').PUT(request({ remittanceId: slipId, actualAmount, reason })); return { status: response.status, body: await response.json() }; };
     const variance = async () => (await query('select control_total::float8 as control, difference::float8 as difference, status, settlement from turnover_variances'))[0];
 
-    assert.match((await correct(320, 'x')).body.message, /reason/);
-    assert.match((await correct(300, 'Typed it again')).body.message, /already ₱300\.00/);
+    assert.match((await edit(320, 'x')).body.error, /reason/);
+    assert.match((await edit(300, 'Typed it again')).body.error, /already ₱300\.00/);
     h.setUser({ userId: 'USR-8', employeeId: 'DPE-8', name: 'Other', roleNames: ['Entry Clerk'], permissions: {} });
-    assert.match((await correct(350, 'Not my batch')).body.message, /Only the Entry Clerk who encoded/);
+    assert.match((await edit(350, 'Not my batch')).body.error, /Only the Entry Clerk who encoded/);
     h.setUser({ userId: 'USR-1', employeeId: 'DPE-0001', name: '=encoder', roleNames: ['Entry Clerk'], permissions: {} });
 
-    // Still short after a partial correction: the slip records the corrected cash and stays a Discrepancy.
-    const partial = await correct(320, 'Sheet says 320, typed 300');
+    // Still short after a partial edit: the slip stays a Discrepancy and the turnover short moves with it.
+    const partial = await edit(320, 'MAS handed over 320, typed 300');
     assert.equal(partial.status, 200, JSON.stringify(partial.body));
-    assert.match(partial.body.message, /still short by ₱30\.00/);
+    assert.deepEqual([partial.body.remittance.status, partial.body.remittance.difference], ['Discrepancy', -30]);
     assert.deepEqual(await variance(), { control: 320, difference: -30, status: 'Open', settlement: null });
     let slip = await lastSlip();
     assert.deepEqual([slip.status, slip.expected, slip.actual, slip.difference], ['Discrepancy', 350, 320, -30]);
-    assert.match(slip.remarks, /Turnover sheet amount corrected ₱300\.00 → ₱320\.00 by =encoder: Sheet says 320, typed 300/);
+    assert.match(slip.remarks, /Edited by =encoder on .*: cash received ₱300\.00 → ₱320\.00; reason: MAS handed over 320, typed 300/);
+    assert.match(slip.remarks, /Turnover sheet short by ₱50\.00/, 'the remarks the system wrote stay');
 
-    // Matching now: settled as Sheet corrected, no cash short in the report, the slip waits for a normal approval.
-    const full = await correct(350, 'Sheet says 350 on a second look');
+    // Matching now: settled as Remittance corrected, no cash short in the report, the slip waits for a normal approval.
+    const full = await edit(350, 'Counted again: 350');
     assert.equal(full.status, 200, JSON.stringify(full.body));
-    assert.match(full.body.message, /settled as Sheet corrected/);
-    assert.deepEqual(await variance(), { control: 350, difference: 0, status: 'Resolved', settlement: 'Sheet corrected' });
+    assert.deepEqual(await variance(), { control: 350, difference: 0, status: 'Resolved', settlement: 'Remittance corrected' });
     slip = await lastSlip();
     assert.deepEqual([slip.status, slip.actual, slip.difference], ['Pending Approval', 350, 0]);
     const report = await h.load('lib/clerk-report.ts').buildClerkReport('daily', today, { employeeId: 'DPE-0001', name: '=encoder', branch: 'BR-1' });
     assert.deepEqual([report.cash.turnoverShortOver, report.turnover.openCount], [0, 0]);
-    assert.equal((await query(`select count(*)::int as n from record_corrections where record_id = '${id}'`))[0].n, 2, 'each reason is kept');
-    assert.match((await correct(360, 'Once more')).body.message, /already settled/);
+    assert.equal((await query(`select count(*)::int as n from record_corrections where record_id = '${slipId}'`))[0].n, 2, 'each reason is kept');
+
+    // Once decided it can no longer be edited.
+    const admin = harness({ userId: 'USR-9', employeeId: 'DPE-9', name: 'Admin', roleNames: ['Administrator'], permissions: { manageUsers: true } });
+    const approved = await admin.load('app/api/remittances/route.ts').PATCH(request({ remittanceId: slipId, decision: 'approve' }));
+    assert.equal(approved.status, 200, JSON.stringify(await approved.clone().json()));
+    assert.match((await edit(340, 'After approval')).body.error, /approved and can no longer be edited/);
   } finally { globalThis.dayongClearingNotRequired = true; }
 });
 

@@ -14,7 +14,8 @@ import { clearedAt, closeClearings, pickedClearings } from "@/lib/clearing";
 import { cashMethodNames, isCashMethod, saleBatchKey } from "@/lib/entry-batches";
 import { incentiveDecisions } from "@/lib/incentive-decision";
 import { formatDate as showDate } from "@/lib/date-format";
-import { decideVariance, linkVarianceToSlip, openVarianceFor, reopenVariance, varianceLabel, variancesOfSlips } from "@/lib/turnover-variance";
+import { decideVariance, followSlipEdit, linkVarianceToSlip, openVarianceDayOfSlip, openVarianceFor, reopenVariance, varianceLabel, variancesOfSlips } from "@/lib/turnover-variance";
+import { recordCorrection } from "@/lib/record-corrections";
 import { varianceSource } from "@/lib/entry-controls";
 import { differentLabel } from "@/lib/remittance";
 
@@ -694,6 +695,61 @@ export async function undoRemittanceApproval(remittanceId: string, reason: strin
     await reopenVariance(tx, remittance.id);
   });
   return { id: remittance.id, status };
+}
+
+/**
+ * The Entry Clerk edits a remittance waiting for approval (owner, December 1, 2026: "it is much better that they can edit
+ * the remittance so that they can fix it", instead of correcting the turnover amount in the report): the cash received
+ * (actual amount), with a reason added to its remarks (the remarks the system wrote, penalty, Fidelity, turnover, stay). The difference and status are worked out again from the expected
+ * amount: Pending Approval when it now matches, Discrepancy otherwise. The batch's open turnover short or over moves with
+ * it (followSlipEdit) and is settled as Remittance corrected when nothing is left, so the clerk's report follows.
+ *
+ * Who: an Administrator, or the clerk who encoded the slip's entries (or recorded or received the slip). Only while it is
+ * Pending Approval or Discrepancy, not a Fidelity slip (edited in the clerk's report), and not when the report its short
+ * or over is on is approved in Audits. A bill-by-bill cash count no longer matching a new amount is cleared (the slip's
+ * remarks and Record Corrections keep it). Record Corrections keeps the reason, before and after.
+ */
+export async function editRemittance(remittanceId: string, input: { actualAmount: unknown; reason: unknown }, actor: { employeeId: string; isAdmin: boolean }) {
+  const id = text(remittanceId), why = text(input.reason);
+  if (why.length < 5 || why.length > 300) throw new Error("Give the reason for the edit (5 to 300 characters), e.g. the MAS handed over ₱1,250, ₱1,520 was typed.");
+  const typed = Number(input.actualAmount);
+  if (String(input.actualAmount ?? "").trim() === "" || !Number.isFinite(typed) || typed < 0) throw new Error("Enter the cash received.");
+  const actual = Math.round(typed * 100) / 100;
+  const r = schema.remittances;
+  const [slip] = await getDb().select().from(r).where(eq(r.remittance_id, id));
+  if (!slip) throw new Error("Remittance not found.");
+  if (!actor.isAdmin) {
+    const encoders = await getDb().execute(sql`select encoded_by_employee_id as id from collections where linked_remittance_id = ${id} union select encoded_by_employee_id from sales where linked_remittance_id = ${id}`);
+    const ids = ((Array.isArray(encoders) ? encoders : (encoders as { rows?: unknown[] }).rows ?? []) as Array<{ id: string | null }>).map((row) => text(row.id));
+    const mine = [text(slip.encoded_by_employee_id), text(slip.received_by_employee_id)].includes(actor.employeeId) || (ids.length > 0 && ids.every((value) => value === actor.employeeId));
+    if (!mine) throw new Error("Only the Entry Clerk who encoded this remittance's entries, or an Administrator, can edit it.");
+  }
+  const locked = await openVarianceDayOfSlip(id);
+  if (locked?.day) {
+    const { reportLockProblem } = await import("@/lib/daily-audit");
+    const problem = await reportLockProblem(locked.employeeId, locked.day);
+    if (problem) throw new Error(problem);
+  }
+  const result = await inTransaction(async (tx) => {
+    const current = await lockSlip(tx, id);
+    if (!["Pending Approval", "Discrepancy"].includes(current.status)) throw new Error(`This remittance is ${current.status.toLowerCase()} and can no longer be edited.`);
+    if (current.type === "Fidelity") throw new Error("A Fidelity entry is edited in your report (Fidelity received).");
+    const [row] = await tx.select().from(r).where(eq(r.remittance_id, id));
+    const before = Number(row.total_remittance), expected = Number(row.gross_collection);
+    const change = Math.round((actual - before) * 100) / 100;
+    if (!change) throw new Error(`The cash received is already ${actual.toLocaleString("en-PH", { style: "currency", currency: "PHP" })}.`);
+    const difference = Math.round((actual - expected) * 100) / 100;
+    const status = difference === 0 ? "Pending Approval" : "Discrepancy";
+    const actorNow = getEncoder();
+    const money = (value: number) => value.toLocaleString("en-PH", { style: "currency", currency: "PHP" });
+    const clearCount = Boolean(text(row.cash_count) && cashCountProblem(text(row.cash_count), actual));
+    const note = `Edited by ${actorNow.name} on ${showDate(manilaNow().date)}: cash received ${money(before)} → ${money(actual)}${clearCount ? " (the bill count no longer matched and was cleared)" : ""}; reason: ${why}`;
+    await tx.update(r).set({ total_remittance: actual, difference, status, remarks: [text(row.remarks), note].filter(Boolean).join(" | "), ...(clearCount ? { cash_count: null } : {}) }).where(eq(r.remittance_id, id));
+    const variance = await followSlipEdit(tx, id, change, `Remittance ${id} cash received ${money(before)} → ${money(actual)} by ${actorNow.name}: ${why}`);
+    return { before: { actual: before, difference: Number(row.difference), status: row.status, remarks: row.remarks, cashCount: row.cash_count }, after: { actual, difference, status, variance }, status, difference, variance };
+  });
+  await recordCorrection("Remittance edited", id, why, result.before, result.after).catch(() => {});
+  return { id, status: result.status, difference: result.difference, variance: result.variance };
 }
 
 /**

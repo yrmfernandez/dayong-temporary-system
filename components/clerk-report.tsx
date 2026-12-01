@@ -236,19 +236,10 @@ export function ClerkReport({ kind, review = false, employeeId: fixedEmployee, d
                   ...report.turnover.encoded.map((item) => [item.mas, `${item.kind} ${showDate(item.dateRemitted)}`, money(item.controlTotal), money(item.systemTotal), money(item.difference), item.status === "Open" ? "Not settled" : item.settlement || "Settled", item.resolution || item.note, item.id]),
                   ...report.turnover.settled.map((item) => [item.mas, `Settled ${showDate(item.settledOn)}`, "", "", money(item.amount), item.settlement, item.resolution, item.id]),
                 ]}
-                total={Math.round((report.cash.turnoverShortOver + report.cash.turnoverSettled) * 100) / 100}
-                // The turnover sheet amount typed wrong is corrected here with a reason (owner, December 1, 2026; lib/turnover-variance.ts).
-                action={editable ? (index) => {
-                  const item = report.turnover.encoded[index];
-                  if (!item || item.status !== "Open") return null;
-                  return <button type="button" className="text-xs text-primary underline print:hidden" onClick={async () => {
-                    const amount = await promptDialog(`${item.mas}'s ${item.kind} batch of ${showDate(item.dateRemitted)}: the turnover sheet amount saved is ${money(item.controlTotal)} and the entries total ${money(item.systemTotal)}. Type the amount written on the turnover sheet. (If an entry is wrong instead, use Request reject on the batch in My Entries and correct the entry.)`, { title: "Correct turnover sheet amount", defaultValue: String(item.controlTotal), confirmLabel: "Next", required: true });
-                    if (amount == null) return;
-                    const reason = await promptDialog(`Why is the turnover sheet amount ${money(item.controlTotal)} → ${money(Number(amount) || 0)}?`, { title: "Reason for the correction", placeholder: "e.g. the sheet says 1,250; 1,520 was typed", required: true, confirmLabel: "Correct" });
-                    if (reason) void act({ action: "correct-turnover", id: item.id, controlTotal: amount, reason });
-                  }}>Correct sheet</button>;
-                } : undefined} />
+                total={Math.round((report.cash.turnoverShortOver + report.cash.turnoverSettled) * 100) / 100} />
             )}
+            {/* A wrong amount is fixed on the remittance itself (owner, December 1, 2026; lib/remittance-workflow.ts editRemittance). */}
+            {editable && report.turnover.openCount > 0 && <p className="text-xs text-muted-foreground print:hidden">A short or over that is a typing mistake: open <a href="/remittances" className="text-primary underline">Remittances</a>, find the batch&apos;s remittance under Pending Approval and press <strong>Edit remittance</strong> to correct the cash received. A wrong entry: Request reject on the batch in My Entries.</p>}
 
             <div className="grid gap-3 lg:grid-cols-[1.1fr_0.8fr_1.6fr] print:grid-cols-[1.1fr_0.8fr_1.6fr]">
               {fin ? <CashPosition report={report} giveToFinance={editable && data?.branch !== "all" && report.cash.remainingCashOnHand > 0

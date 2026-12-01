@@ -10,7 +10,6 @@ import { addDeposit, editDeposit, saveCashBeg, saveReportNotes, voidDeposit } fr
 import { FINANCE_TURNOVER } from "@/lib/cash-turnover";
 import { listCashCounts, recordCashCount } from "@/lib/cash-position";
 import { depositDayProblem } from "@/lib/deposit-day";
-import { correctTurnoverSheet, varianceDay } from "@/lib/turnover-variance";
 import { withEncoder } from "@/lib/encoder-context";
 import { createExpense, deleteExpense, editExpense } from "@/lib/finance-data";
 import { getBranches } from "@/lib/google-sheets-data";
@@ -117,8 +116,6 @@ async function lockedBy(body: Record<string, unknown>, employeeId: string) {
   if (action === "edit-deposit" || action === "edit-fidelity") days.push([text(body.date), "daily"]);
   if (["edit-deposit", "void-deposit"].includes(action)) days.push([await clerkItemDay("deposit", id), "daily"]);
   if (["edit-fidelity", "void-fidelity"].includes(action)) days.push([await clerkItemDay("fidelity", id), "daily"]);
-  // A turnover short/over is on the report of the day its batch was encoded.
-  if (action === "correct-turnover") days.push([await varianceDay(id), "daily"]);
   if (action === "save-notes" || action === "save-cash-beg") {
     const kind = asAuditPeriod(body.kind);
     days.push([periodStart(kind, text(body.date)), kind]);
@@ -208,12 +205,6 @@ export const POST = withEncoder(async (request: Request) => {
         await assertFinanceReceiver(body);
         await editDeposit(String(body.id ?? ""), body, { employeeId: user.employeeId, isAdmin: await canManageUsers() });
         return Response.json({ success: true, message: "Deposit updated." });
-      }
-      // The turnover sheet amount typed wrong (owner, December 1, 2026): corrected with a reason (lib/turnover-variance.ts).
-      case "correct-turnover": {
-        const fixed = await correctTurnoverSheet(text(body.id), body.controlTotal, body.reason, { employeeId: user.employeeId, isAdmin: await canManageUsers() });
-        const slipText = fixed.slip ? ` Remittance ${fixed.slip.id} now records it (${fixed.slip.status}).` : "";
-        return Response.json({ success: true, message: fixed.difference === 0 ? `${fixed.id}: the turnover sheet now matches the entries; it is settled as Sheet corrected.${slipText}` : `${fixed.id}: turnover sheet amount corrected; still ${fixed.difference < 0 ? "short" : "over"} by ₱${Math.abs(fixed.difference).toLocaleString("en-PH", { minimumFractionDigits: 2 })}.${slipText}` });
       }
       case "void-deposit":
         await voidDeposit(String(body.id ?? ""), String(body.reason ?? ""), { employeeId: user.employeeId, isAdmin: await canManageUsers() });

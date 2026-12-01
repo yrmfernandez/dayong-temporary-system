@@ -2,9 +2,10 @@
 
 import { alertDialog, confirmDialog, promptDialog } from "@/components/app-dialog";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { AlertTriangle, Ban, BarChart3, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Clock3, FileCheck2, LayoutDashboard, List, RefreshCw, Search, Wallet } from "lucide-react";
+import { AlertTriangle, Ban, BarChart3, Pencil, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Clock3, FileCheck2, LayoutDashboard, List, RefreshCw, Search, Wallet } from "lucide-react";
 
 import { AdminDeletePanel } from "@/components/admin-delete";
+import { EditRemittance } from "@/components/edit-remittance";
 import { MetricTile } from "@/components/metric-tile";
 import { ReceiptPhotoView } from "@/components/receipt-photo";
 import { RejectRequests } from "@/components/reject-requests";
@@ -137,6 +138,8 @@ export default function RemittancesPage() {
   const canConfirmCash = Boolean(data?.canConfirmCash);
   const canDelete = Boolean(data?.canDelete);
   const [deletingId, setDeletingId] = useState("");
+  // The remittance being edited (owner, December 1, 2026: the clerk corrects the cash received; components/edit-remittance.tsx).
+  const [editingId, setEditingId] = useState("");
   // The remittance whose entries are shown (click its ID or View entries).
   const [viewingId, setViewingId] = useState("");
   const toggleView = (id: string) => setViewingId((current) => current === id ? "" : id);
@@ -266,7 +269,9 @@ export default function RemittancesPage() {
             )}
             {pending.map((item) => {
               // Opened by the fold button, or by opening its entries, its difference or its delete panel.
-              const isOpen = unfolded.has(item.id) || viewingId === item.id || explainingId === item.id || deletingId === item.id;
+              const isOpen = unfolded.has(item.id) || viewingId === item.id || explainingId === item.id || deletingId === item.id || editingId === item.id;
+              // The clerk's own remittances (an approver's list is everyone's; an Administrator may edit any). The server checks.
+              const canEdit = item.type !== "Fidelity" && (!canApprove || Boolean(data?.canDecideIncentive));
               return (
               <div key={item.id} className="rounded-lg border p-4">
                 <div className="flex gap-3">
@@ -275,7 +280,7 @@ export default function RemittancesPage() {
                     <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
                       <div>
                         <div className="flex items-center gap-1.5">
-                          <button type="button" className="rounded p-0.5 hover:bg-muted" aria-label={isOpen ? `Fold ${item.id}` : `Open ${item.id}`} aria-expanded={isOpen} onClick={() => { if (isOpen) { setUnfolded((current) => { const next = new Set(current); next.delete(item.id); return next; }); if (viewingId === item.id) setViewingId(""); if (explainingId === item.id) setExplainingId(""); if (deletingId === item.id) setDeletingId(""); } else fold(item.id); }}>
+                          <button type="button" className="rounded p-0.5 hover:bg-muted" aria-label={isOpen ? `Fold ${item.id}` : `Open ${item.id}`} aria-expanded={isOpen} onClick={() => { if (isOpen) { setUnfolded((current) => { const next = new Set(current); next.delete(item.id); return next; }); if (viewingId === item.id) setViewingId(""); if (explainingId === item.id) setExplainingId(""); if (deletingId === item.id) setDeletingId(""); if (editingId === item.id) setEditingId(""); } else fold(item.id); }}>
                             {isOpen ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}</button>
                           <button type="button" className="font-mono text-sm font-semibold hover:underline" aria-expanded={viewingId === item.id} onClick={() => toggleView(item.id)}>{item.id}</button>
                         </div>
@@ -302,8 +307,10 @@ export default function RemittancesPage() {
                       {item.missingPhotos.length ? <span className="font-semibold text-amber-800">Receipt photos missing for {item.missingPhotos.join(", ")}.</span> : null}
                       {item.photoIds.map((photoId, index) => <ReceiptPhotoView key={photoId} photoId={photoId} label={`Receipt ${index + 1}`} />)}
                       {item.difference !== 0 && <Button type="button" size="sm" variant={explainingId === item.id ? "default" : "outline"} aria-expanded={explainingId === item.id} onClick={() => toggleExplain(item.id)}><AlertTriangle className="size-3.5" />Why the difference?</Button>}
+                      {canEdit && <Button type="button" size="sm" variant={editingId === item.id ? "default" : "outline"} aria-expanded={editingId === item.id} onClick={() => setEditingId(editingId === item.id ? "" : item.id)}><Pencil className="size-3.5" />Edit remittance</Button>}
                       {item.type !== "Fidelity" && <Button type="button" size="sm" variant={viewingId === item.id ? "default" : "outline"} aria-expanded={viewingId === item.id} onClick={() => toggleView(item.id)}><List className="size-3.5" />{viewingId === item.id ? "Hide entries" : `View entries (${item.collectionIds.length})`}{viewingId === item.id ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}</Button>}
                     </div>
+                    {editingId === item.id && <div className="pt-2"><EditRemittance remittance={item} onCancel={() => setEditingId("")} onSaved={(text) => { setEditingId(""); setMessage(text); void load(clerk); }} /></div>}
                     {explainingId === item.id && <div className="pt-2"><RemittanceDiscrepancy remittanceId={item.id} /></div>}
                     {viewingId === item.id && <div className="pt-2"><RemittanceEntries remittanceId={item.id} canDecideIncentive={Boolean(data?.canDecideIncentive)} onChanged={() => void load(clerk)} /></div>}
                     {deletePanel(item.id)}

@@ -1,7 +1,6 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 
-import { currentDb, getDb, inTransaction, schema, type Queryable } from "@/lib/db";
-import { recordCorrection } from "@/lib/record-corrections";
+import { currentDb, getDb, schema, type Queryable } from "@/lib/db";
 import { createReadableId } from "@/lib/readable-id";
 import { getEncoder } from "@/lib/encoder-context";
 import { manilaNow } from "@/lib/remittance-deadline";
@@ -37,14 +36,14 @@ export type TurnoverVariance = {
   id: string; kind: string; entryIds: string[]; branch: string; mas: string; dateRemitted: string;
   controlTotal: number; systemTotal: number; difference: number; note: string; status: string; remittanceId: string;
   resolution: string; resolvedByName: string; resolvedAt: string; encodedByName: string; encodedByEmployeeId: string; encodedAt: string;
-  /** Paid by MAS, Returned to MAS, No cash, Entries corrected or Sheet corrected; blank while open. */
+  /** Paid by MAS, Returned to MAS, No cash, Entries corrected or Remittance corrected; blank while open. */
   settlement: string; settledCash: number; settledOn: string;
   /** What it does to the cash received: the difference, or nothing when the entries were corrected to match. */
   cashEffect: number;
 };
 
-/** Settled with no cash short or over at all: the entries, or the turnover sheet amount typed, were corrected to match. */
-const NO_CASH_SETTLEMENTS = ["Entries corrected", "Sheet corrected"];
+/** Settled with no cash short or over at all: the entries, or the remittance's cash received, were corrected to match. */
+const NO_CASH_SETTLEMENTS = ["Entries corrected", "Remittance corrected"];
 
 const toVariance = (row: typeof schema.turnover_variances.$inferSelect): TurnoverVariance => ({
   id: row.variance_id, kind: row.kind, entryIds: row.entry_ids ?? [], branch: text(row.branch), mas: text(row.mas), dateRemitted: text(row.date_remitted),
@@ -134,7 +133,7 @@ export async function decideVariance(tx: Queryable, remittanceId: string, decisi
 export async function reopenVariance(tx: Queryable, remittanceId: string) {
   const t = schema.turnover_variances;
   await tx.update(t).set({ status: "Open", resolution: null, resolved_by_name: null, resolved_at: null, settlement: null, settled_cash: null, settled_on: null })
-    .where(and(eq(t.remittance_id, remittanceId), eq(t.status, "Resolved"), sql`coalesce(${t.settlement}, '') not in ('Entries corrected', 'Sheet corrected')`));
+    .where(and(eq(t.remittance_id, remittanceId), eq(t.status, "Resolved"), sql`coalesce(${t.settlement}, '') not in ('Entries corrected', 'Remittance corrected')`));
 }
 
 const manilaDayOf = (value: string) => value ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date(value)) : "";
@@ -160,61 +159,32 @@ export async function clerkTurnover(employeeId: string, from: string, to: string
   };
 }
 
-const peso = (value: number) => `₱${value.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-/** The Manila day a variance was encoded: the day of the clerk's report it is on (for the report's audit lock). */
-export async function varianceDay(varianceId: string) {
-  const [row] = await getDb().select({ at: schema.turnover_variances.encoded_at }).from(schema.turnover_variances).where(eq(schema.turnover_variances.variance_id, text(varianceId)));
-  return row ? manilaDayOf(text(row.at)) : "";
+/**
+ * A remittance slip waiting for approval whose cash received was edited (lib/remittance-workflow.ts editRemittance;
+ * owner, December 1, 2026: the clerk fixes a short or over by editing the remittance). The open short or over on the slip
+ * moves with it: the turnover amount by the same change, the difference worked out again. When nothing is left it is
+ * settled as "Remittance corrected" (no cash short or over, like corrected entries). Returns what it did, or null when
+ * the slip has no open short or over.
+ */
+export async function followSlipEdit(tx: Queryable, remittanceId: string, change: number, note: string) {
+  const t = schema.turnover_variances;
+  const [row] = await tx.select().from(t).where(and(eq(t.remittance_id, remittanceId), eq(t.status, "Open"))).for("update");
+  if (!row || !change) return null;
+  const controlTotal = (toCents(Number(row.control_total)) + toCents(change)) / 100;
+  const difference = (toCents(controlTotal) - toCents(Number(row.system_total))) / 100;
+  const actor = getEncoder();
+  await tx.update(t).set({
+    control_total: controlTotal, difference, note: [text(row.note), note].filter(Boolean).join(" | ").slice(0, 1000),
+    ...(difference === 0 ? { status: "Resolved", resolution: note.slice(0, 500), resolved_by_name: actor.name, resolved_at: actor.encodedAt, settlement: "Remittance corrected", settled_cash: 0, settled_on: manilaNow().date } : {}),
+  }).where(eq(t.variance_id, row.variance_id));
+  return { id: row.variance_id, encodedByEmployeeId: text(row.encoded_by_employee_id), encodedAt: text(row.encoded_at), before: Number(row.difference), difference, settled: difference === 0 };
 }
 
-/**
- * The Entry Clerk corrects the turnover sheet amount they typed (owner, December 1, 2026: the clerk saw the short/over in
- * the report and had no way to correct it). For a short or over that is still open, encoded by them (or by anyone, for an
- * Administrator), with a reason. The difference is worked out again from the corrected amount; when it is now nothing it
- * is settled as "Sheet corrected" (no cash short or over, like corrected entries). Its remittance slip, while still
- * waiting for approval, records the corrected cash: actual and difference move by the same change, and the slip is
- * Pending Approval when it now matches, Discrepancy otherwise. Refused once the slip is decided, or when the slip has a
- * cash count (the counted bills are the evidence of the cash handed over; the approver settles it). A wrong entry is
- * corrected through the batch (a returned batch in My Entries), not here. Record Corrections keeps the reason.
- */
-export async function correctTurnoverSheet(varianceId: string, controlTotal: unknown, reason: unknown, actor: { employeeId: string; isAdmin: boolean }) {
-  const why = text(reason);
-  if (why.length < 5 || why.length > 300) throw new Error("Give the reason for the correction (5 to 300 characters), e.g. the sheet says ₱1,250 and ₱1,520 was typed.");
-  const amount = Number(controlTotal);
-  if (String(controlTotal ?? "").trim() === "" || !Number.isFinite(amount) || amount < 0) throw new Error("Enter the amount on the turnover sheet.");
-  const corrected = toCents(amount) / 100;
-  const t = schema.turnover_variances, slips = schema.remittances;
-  const done = await inTransaction(async (tx) => {
-    const [row] = await tx.select().from(t).where(eq(t.variance_id, text(varianceId))).for("update");
-    if (!row) throw new Error("Turnover short/over not found.");
-    if (!actor.isAdmin && text(row.encoded_by_employee_id) !== actor.employeeId) throw new Error("Only the Entry Clerk who encoded the batch corrects its turnover sheet amount.");
-    if (row.status !== "Open") throw new Error(`${row.variance_id} is already settled (${text(row.settlement) || "resolved"}).`);
-    const before = Number(row.control_total), change = (toCents(corrected) - toCents(before)) / 100;
-    if (!change) throw new Error(`The turnover sheet amount is already ${peso(before)}.`);
-    const difference = (toCents(corrected) - toCents(Number(row.system_total))) / 100;
-    const actorNow = getEncoder();
-    const note = `Turnover sheet amount corrected ${peso(before)} → ${peso(corrected)} by ${actorNow.name}: ${why}`;
-    let slip: { id: string; actual: number; difference: number; status: string } | null = null;
-    if (row.remittance_id) {
-      const [rem] = await tx.select().from(slips).where(eq(slips.remittance_id, row.remittance_id)).for("update");
-      if (rem) {
-        if (!["Pending Approval", "Discrepancy"].includes(text(rem.status))) throw new Error(`Its remittance ${rem.remittance_id} is already ${text(rem.status).toLowerCase()}; ask the approver.`);
-        if (text(rem.cash_count)) throw new Error(`The cash on remittance ${rem.remittance_id} was counted bill by bill when it was handed over, so the amount stands; the approver settles the difference.`);
-        const actual = (toCents(Number(rem.total_remittance)) + toCents(change)) / 100;
-        const slipDifference = (toCents(actual) - toCents(Number(rem.gross_collection))) / 100;
-        slip = { id: rem.remittance_id, actual, difference: slipDifference, status: slipDifference === 0 ? "Pending Approval" : "Discrepancy" };
-        await tx.update(slips).set({ total_remittance: actual, difference: slipDifference, status: slip.status, remarks: [text(rem.remarks), note].filter(Boolean).join(" | ") }).where(eq(slips.remittance_id, rem.remittance_id));
-      }
-    }
-    await tx.update(t).set({
-      control_total: corrected, difference, note: [text(row.note), note].filter(Boolean).join(" | ").slice(0, 1000),
-      ...(difference === 0 ? { status: "Resolved", resolution: note.slice(0, 500), resolved_by_name: actorNow.name, resolved_at: actorNow.encodedAt, settlement: "Sheet corrected", settled_cash: 0, settled_on: manilaNow().date } : {}),
-    }).where(eq(t.variance_id, row.variance_id));
-    return { id: row.variance_id, before: { controlTotal: before, difference: Number(row.difference) }, after: { controlTotal: corrected, difference, settled: difference === 0, slip }, slip, difference };
-  });
-  await recordCorrection("Turnover sheet amount", done.id, why, done.before, done.after).catch(() => {});
-  return done;
+/** The Manila day a slip's open short or over was encoded: the clerk's report it is on (for that report's audit lock). */
+export async function openVarianceDayOfSlip(remittanceId: string) {
+  const t = schema.turnover_variances;
+  const [row] = await getDb().select({ at: t.encoded_at, by: t.encoded_by_employee_id }).from(t).where(and(eq(t.remittance_id, text(remittanceId)), eq(t.status, "Open")));
+  return row ? { day: manilaDayOf(text(row.at)), employeeId: text(row.by) } : null;
 }
 
 /** Open variances, newest first (Exceptions). */
