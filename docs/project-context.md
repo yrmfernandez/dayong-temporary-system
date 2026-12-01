@@ -34,6 +34,12 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### My Entries and Remittances: batches fold (2026-12-01)
+
+- **Asked (owner):** in My Entries and Remittances, make each batch collapsible; it takes too much scrolling.
+- **Done:** `app/my-entries/page.tsx`: each batch shows only its header (label, entries, total, MAS, branch, slip, return reason, reject requests, status and its buttons) until opened with the arrow by its name or **Show entries**; then its entry table shows. A folded batch with a date warning says **Check dates on N entries**. **Expand all / Collapse all** above the list. `app/remittances/page.tsx` Pending Approval: each remittance shows its ID, MAS, branch, count, expected / actual / difference, Approve, Reject and Delete, and short tags for missing receipt photos, penalty, turnover short or over and a changed Date Remitted; the arrow opens the rest (encoded by and received, the full notes, the status, receipt photos, Why the difference?, View entries). Opening its entries, its difference or Delete opens it too. **Expand all / Collapse all** beside Select all shown. Batches start folded; nothing is remembered on reload. Type check, lint and build pass; not tried in a browser; no server change; no migration.
+- **Status:** done: both pages, docs. In progress: none. To do (owner): push and check both pages on a phone and a PC.
+
 ### Member Corrections: Add member (2026-12-01)
 
 - **Asked (owner):** there is no feature to add a member; put it in Member Corrections, so there is a choice: correct a member, or add a member who already has a record.

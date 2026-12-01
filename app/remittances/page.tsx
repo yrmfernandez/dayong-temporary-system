@@ -2,7 +2,7 @@
 
 import { alertDialog, confirmDialog, promptDialog } from "@/components/app-dialog";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { AlertTriangle, Ban, BarChart3, CheckCircle2, ChevronDown, ChevronUp, Clock3, FileCheck2, LayoutDashboard, List, RefreshCw, Search, Wallet } from "lucide-react";
+import { AlertTriangle, Ban, BarChart3, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Clock3, FileCheck2, LayoutDashboard, List, RefreshCw, Search, Wallet } from "lucide-react";
 
 import { AdminDeletePanel } from "@/components/admin-delete";
 import { MetricTile } from "@/components/metric-tile";
@@ -137,6 +137,9 @@ export default function RemittancesPage() {
   // The remittance whose entries are shown (click its ID or View entries).
   const [viewingId, setViewingId] = useState("");
   const toggleView = (id: string) => setViewingId((current) => current === id ? "" : id);
+  // Each pending remittance is folded to its essentials until opened (owner, December 1, 2026: too much scrolling).
+  const [unfolded, setUnfolded] = useState<Set<string>>(new Set());
+  const fold = (id: string) => setUnfolded((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const deletePanel = (id: string) => deletingId === id && <div className="mt-3 rounded-lg border border-red-200 p-3 dark:border-red-900"><AdminDeletePanel kind="remittance" id={id} onCancel={() => setDeletingId("")} onDeleted={(text) => { setDeletingId(""); setMessage(text); void load(clerk); }} /></div>;
   const pendingRejects = rejectRequests.filter((item) => item.status === "Pending").length;
   const approvable = pending.filter((item) => !item.missingPhotos.length).map((item) => item.id);
@@ -251,22 +254,41 @@ export default function RemittancesPage() {
           <CardContent className="space-y-3">
             {onlyDifferences && <p className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-500/10 dark:text-amber-200">Showing only slips that are short or over. Open <strong>Why the difference?</strong> on each.<Button type="button" size="sm" variant="ghost" className="ml-auto" onClick={() => setOnlyDifferences(false)}>Show all</Button></p>}
             {canApprove && pending.length > 0 && (
-              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={selected.length === pending.length} onChange={(event) => setSelected(event.target.checked ? pending.map((item) => item.id) : [])} />Select all shown</label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={selected.length === pending.length} onChange={(event) => setSelected(event.target.checked ? pending.map((item) => item.id) : [])} />Select all shown</label>
+                {pending.length > 1 && (pending.every((item) => unfolded.has(item.id))
+                  ? <Button type="button" size="sm" variant="ghost" onClick={() => setUnfolded(new Set())}><ChevronDown className="size-3.5" />Collapse all</Button>
+                  : <Button type="button" size="sm" variant="ghost" onClick={() => setUnfolded(new Set(pending.map((item) => item.id)))}><ChevronRight className="size-3.5" />Expand all ({pending.length})</Button>)}
+              </div>
             )}
-            {pending.map((item) => (
+            {pending.map((item) => {
+              // Opened by the fold button, or by opening its entries, its difference or its delete panel.
+              const isOpen = unfolded.has(item.id) || viewingId === item.id || explainingId === item.id || deletingId === item.id;
+              return (
               <div key={item.id} className="rounded-lg border p-4">
                 <div className="flex gap-3">
                   {canApprove && <input type="checkbox" className="mt-1" aria-label={`Select ${item.id}`} checked={selected.includes(item.id)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, item.id] : current.filter((id) => id !== item.id))} />}
                   <div className="flex-1 space-y-1">
                     <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
                       <div>
-                        <button type="button" className="font-mono text-sm font-semibold hover:underline" aria-expanded={viewingId === item.id} onClick={() => toggleView(item.id)}>{item.id}</button>
+                        <div className="flex items-center gap-1.5">
+                          <button type="button" className="rounded p-0.5 hover:bg-muted" aria-label={isOpen ? `Fold ${item.id}` : `Open ${item.id}`} aria-expanded={isOpen} onClick={() => { if (isOpen) { setUnfolded((current) => { const next = new Set(current); next.delete(item.id); return next; }); if (viewingId === item.id) setViewingId(""); if (explainingId === item.id) setExplainingId(""); if (deletingId === item.id) setDeletingId(""); } else fold(item.id); }}>
+                            {isOpen ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}</button>
+                          <button type="button" className="font-mono text-sm font-semibold hover:underline" aria-expanded={viewingId === item.id} onClick={() => toggleView(item.id)}>{item.id}</button>
+                        </div>
                         <p className="text-sm">{item.accountableName} · {item.branch} · {item.type === "Fidelity" ? "Fidelity only (handed in after encoding)" : `${item.collectionCount} ${item.type === "New Sales" ? "New Sale(s)" : "Collection(s)"}`}</p>
-                        <p className="text-xs text-muted-foreground">Encoded by {item.clerkNames.join(", ") || "—"} · received {item.remittanceDate}{item.remittanceTime ? ` ${item.remittanceTime}` : ""}</p>
+                        {isOpen && <p className="text-xs text-muted-foreground">Encoded by {item.clerkNames.join(", ") || "—"} · received {item.remittanceDate}{item.remittanceTime ? ` ${item.remittanceTime}` : ""}</p>}
                         <p className="text-xs text-muted-foreground">Expected {formatPeso(item.expectedAmount)} · Actual {formatPeso(item.actualAmount)} · {item.difference !== 0 ? <button type="button" className="font-semibold text-red-700 underline-offset-2 hover:underline dark:text-red-400" aria-expanded={explainingId === item.id} onClick={() => toggleExplain(item.id)}>Difference {formatPeso(item.difference)}: why?</button> : <>Difference {formatPeso(item.difference)}</>}</p>
                       </div>
                       {canApprove && <div className="flex gap-2"><Button type="button" size="sm" disabled={saving || item.missingPhotos.length > 0} title={item.missingPhotos.length ? "Every item needs a receipt photo" : undefined} onClick={() => void decide([item.id], "approve")}>Approve</Button><Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => void decide([item.id], "reject")}>Reject</Button>{canDelete && <Button type="button" size="sm" variant="outline" className="text-red-700 dark:text-red-400" onClick={() => setDeletingId(deletingId === item.id ? "" : item.id)}>Delete</Button>}</div>}
                     </div>
+                    {!isOpen && (item.missingPhotos.length > 0 || item.penaltyAmount > 0 || item.turnover || Boolean(item.dateRemittedReasons?.length)) && <div className="flex flex-wrap gap-1.5 pt-1 text-xs font-semibold">
+                      {item.missingPhotos.length > 0 && <span className="rounded bg-amber-100 px-1.5 text-amber-900">Receipt photos missing</span>}
+                      {item.penaltyAmount > 0 && <span className="rounded bg-red-100 px-1.5 text-red-800">Penalty {formatPeso(item.penaltyAmount)}</span>}
+                      {item.turnover && <span className="rounded bg-amber-100 px-1.5 text-amber-900">Turnover {item.turnover.difference < 0 ? "short" : "over"}</span>}
+                      {Boolean(item.dateRemittedReasons?.length) && <span className="rounded bg-amber-100 px-1.5 text-amber-900">Date Remitted changed</span>}
+                    </div>}
+                    {isOpen && <>
                     {item.penaltyAmount > 0 && <p className="text-xs font-semibold text-red-700">Penalty {formatPeso(item.penaltyAmount)} (separate from remittance): <span className="font-normal">{item.penaltyNotes.join("; ")}</span></p>}
                     {item.turnover && <p className="text-xs font-semibold text-amber-800">Turnover sheet {item.turnover.difference < 0 ? "short" : "over"} by {formatPeso(Math.abs(item.turnover.difference))} ({item.turnover.id}){item.turnover.note && <span className="font-normal">: {item.turnover.note}</span>}</p>}
                     {Boolean(item.dateRemittedReasons?.length) && <p className="text-xs font-semibold text-amber-800">Date Remitted changed: <span className="font-normal">{item.dateRemittedReasons!.join("; ")}</span></p>}
@@ -282,10 +304,12 @@ export default function RemittancesPage() {
                     {explainingId === item.id && <div className="pt-2"><RemittanceDiscrepancy remittanceId={item.id} /></div>}
                     {viewingId === item.id && <div className="pt-2"><RemittanceEntries remittanceId={item.id} canDecideIncentive={Boolean(data?.canDecideIncentive)} onChanged={() => void load(clerk)} /></div>}
                     {deletePanel(item.id)}
+                    </>}
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
             {!pending.length && <p className="py-8 text-center text-sm text-muted-foreground">No remittances are waiting for approval.</p>}
           </CardContent>
         </Card>

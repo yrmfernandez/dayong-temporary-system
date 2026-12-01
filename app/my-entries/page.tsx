@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Ban, Eye, Pencil, RefreshCw, Send } from "lucide-react";
+import { AlertTriangle, Ban, ChevronDown, ChevronRight, Eye, Pencil, RefreshCw, Send } from "lucide-react";
 import { Fragment, useCallback, useEffect, useState } from "react";
 
 import { promptDialog } from "@/components/app-dialog";
@@ -44,6 +44,9 @@ export default function MyEntriesPage() {
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
   const [open, setOpen] = useState("");
+  // Each batch is folded to its header until opened (owner, December 1, 2026: too much scrolling); the keys of open batches.
+  const [unfolded, setUnfolded] = useState<Set<string>>(new Set());
+  const fold = (key: string) => setUnfolded((current) => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
   // The returned batch being edited (its key).
   const [tab, setTab] = useState<BatchTab | "">("");
   const [kind, setKind] = useState<DayEntry["kind"] | "">("");
@@ -202,6 +205,9 @@ export default function MyEntriesPage() {
           </div>}
           {kindGroups.filter((group) => group.kind === shownKind).map((group) => (
           <div key={group.kind} className="space-y-3">
+          {group.list.length > 1 && <div className="flex justify-end">{group.list.every((batch) => unfolded.has(batch.key))
+            ? <Button type="button" size="sm" variant="ghost" onClick={() => setUnfolded(new Set())}><ChevronDown className="size-3.5" />Collapse all</Button>
+            : <Button type="button" size="sm" variant="ghost" onClick={() => setUnfolded(new Set(group.list.map((batch) => batch.key)))}><ChevronRight className="size-3.5" />Expand all ({group.list.length})</Button>}</div>}
           {!group.list.length && <p className="p-8 text-center text-muted-foreground">No {group.kind === "New Sale" ? "New Sales" : "Collections"} batches {shownTab.id === "Approved" ? "approved" : `in ${shownTab.id}`} in this period.</p>}
           {group.list.map((batch) => {
             const ids = batch.entries.map((entry) => entry.id);
@@ -211,13 +217,17 @@ export default function MyEntriesPage() {
             const batchRequests = [...new Map(ids.map((id) => requests[id]).filter(Boolean).map((request) => [request.id, request])).values()];
             const canRequestReject = batch.entries.some((entry) => entry.remittanceStatus === "Pending Remittance Approval") && !batchRequests.some((request) => request.status === "Pending");
             const slips = [...new Set(batch.entries.map((entry) => entry.remittanceId).filter(Boolean))];
+            const isOpen = unfolded.has(batch.key);
             return (
               <section key={batch.key} className={`overflow-hidden rounded-lg border ${batch.needsPhoto ? "border-amber-300" : isReturned ? "border-red-300" : ""}`} aria-label={`${batch.kind} batch`}>
                 <div className="flex flex-wrap items-start justify-between gap-3 bg-muted/40 p-3">
                   <div className="space-y-0.5">
-                    <p className="font-semibold">{batchLabel(batch)} · {batch.entries.length} entr{batch.entries.length === 1 ? "y" : "ies"} · {formatPeso(batch.total)}</p>
+                    <button type="button" className="flex items-center gap-1.5 text-left font-semibold hover:underline" aria-expanded={isOpen} onClick={() => fold(batch.key)}>
+                      {isOpen ? <ChevronDown className="size-4 shrink-0" /> : <ChevronRight className="size-4 shrink-0" />}{batchLabel(batch)} · {batch.entries.length} entr{batch.entries.length === 1 ? "y" : "ies"} · {formatPeso(batch.total)}
+                    </button>
                     <p className="text-xs text-muted-foreground">{first.person} · {first.branch}{first.dateRemitted ? ` · remitted ${first.dateRemitted}` : ""} · encoded {first.encodedAt}{batch.methods.length ? ` · ${batch.methods.join(", ")}` : ""}</p>
                     {slips.length > 0 && <p className="text-xs text-muted-foreground">Slip <span className="font-mono">{slips.join(", ")}</span></p>}
+                    {!isOpen && batch.entries.some((entry) => entry.warnings.length) && <p className="inline-flex items-center gap-1 text-xs font-medium text-amber-800"><AlertTriangle className="size-3" />Check dates on {batch.entries.filter((entry) => entry.warnings.length).length} entr{batch.entries.filter((entry) => entry.warnings.length).length === 1 ? "y" : "ies"}: show entries</p>}
                     {first.returnReason && <p className="text-xs text-red-700">Returned: {first.returnReason}</p>}
                     {batchRequests.map((request) => <RejectRequestNote key={request.id} request={request} />)}
                   </div>
@@ -233,9 +243,10 @@ export default function MyEntriesPage() {
                     {isReturned && <Button type="button" size="sm" variant="outline" onClick={() => editOnForm(batch)}><Pencil className="size-3.5" />Edit batch</Button>}
                     {isReturned && <Button type="button" size="sm" variant="outline" onClick={() => void resubmit(ids)}>Resubmit batch</Button>}
                     {canRequestReject && <Button type="button" size="sm" variant="outline" className="text-red-700 dark:text-red-400" onClick={() => void requestReject(batch)}><Ban className="size-3.5" />Request reject</Button>}
+                    <Button type="button" size="sm" variant="ghost" aria-expanded={isOpen} onClick={() => fold(batch.key)}>{isOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}{isOpen ? "Hide entries" : "Show entries"}</Button>
                   </div>
                 </div>
-                <div className="overflow-x-auto">
+                {isOpen && <div className="overflow-x-auto">
                   <table className="w-full min-w-[760px] text-sm">
                     <thead className="text-left text-xs uppercase text-muted-foreground"><tr><th className="p-2 pl-3">Entry</th><th className="p-2">Member</th><th className="p-2">OR / Application</th><th className="p-2">Method</th><th className="p-2 text-right">Amount</th><th className="p-2" /></tr></thead>
                     <tbody>
@@ -256,7 +267,7 @@ export default function MyEntriesPage() {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </div>}
               </section>
             );
           })}
