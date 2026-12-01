@@ -3,7 +3,7 @@
  * remitted), one for Finance, Finance-Auditor and Administrators. They cover what starts that day: Mark remitted counts the whole handover (method first, then the
  * cash count; migration 0062), the cash on hand carried from confirmed cash counts, bank and e-wallet left out of cash,
  * and the cash position statement on reports. Nobody sees a draft; IT or an Administrator previews it in System Updates
- * and presses Announce on December 1, 2026. Run again, it refreshes a draft never announced with the text below and keeps an announced one as it is.
+ * and presses Announce on December 1, 2026. Run again, it refreshes a draft (also one taken back) with the text below and keeps an announced one as it is.
  *
  *   node scripts/save-december-updates.mjs                 (staging)
  *   npm run prod -- node scripts/save-december-updates.mjs (production)
@@ -19,19 +19,25 @@ const project = /postgres\.([a-z0-9]+)[:@]/.exec(url)?.[1] ?? "unknown";
 
 const updates = [
   {
-    title: "December 1: count your cash, carried cash on hand, and Remitted to Finance",
-    oldTitles: ["December 1: count your cash, carried cash, Remitted to Finance, and one Mark remitted per MAS handover", "December 1: Mark remitted counts the whole handover, and your cash on hand is carried"],
-    summary: "From today your report shows the real cash you hold. What changed: 1) no more typing Cash Beg: count your cash once today, Finance confirms it, then each report starts from the cash left the day before. 2) Cash you hand to Finance is recorded with Remitted to Finance, and Finance confirms it. 3) GCash and bank payments are not cash. 4) Mark remitted is pressed once for everything a MAS hands over (its own update explains it). Press Go to updates for each step.",
+    title: "REMITTED TO FINANCE AND CARRIED CASH ON HAND (FROM DECEMBER 1)",
+    // Production: the Nov 25 update, announced and taken back on December 1 with the old names; rewritten in place.
+    ids: ["UPD-20261125020305-XPBU"],
+    oldTitles: ["CASH TO FINANCE AND CARRIED CASH ON HAND", "December 1: count your cash, carried cash on hand, and Remitted to Finance", "December 1: count your cash, carried cash, Remitted to Finance, and one Mark remitted per MAS handover", "December 1: Mark remitted counts the whole handover, and your cash on hand is carried"],
+    summary: "From December 1 your daily report shows the real cash you hold. 1) No more Cash Beg: count your cash once on the Cash count tab and Finance confirms it; each report then opens with the cash left the day before. 2) Give to Finance is now Remitted to Finance, and Finance confirms each amount. 3) GCash and bank payments are not cash. 4) The report uses new names, with the same figures. Press Go to updates: each step says WHAT CHANGED or NEW and opens the page.",
     audience: ["entry clerk"],
     steps: [
-      { text: "TODAY, BEFORE YOU ENCODE: open Reports, your daily report and branch, then the Cash count tab. Type how many pieces of each bill and coin you hold for the branch (coins down to 0.01) and save. Finance checks it and presses Confirm. If Finance rejects it, read their note and count again.", path: "/reports/daily" },
-      { text: "WHAT CHANGED, no more Cash Beg: once Finance confirms your count, every report opens with the Opening cash balance, the cash left at the end of the day before. Until your count is confirmed, the report shows a warning and still uses the Cash Beg you type.", path: "/reports/daily" },
-      { text: "WHAT CHANGED, new names on the report (same figures): Opening cash balance + Cash receipts - Cash disbursements = Ending cash on hand (was Remaining Cash on Hand). Reports of November keep the old names.", path: "/reports/daily" },
-      { text: "WHAT CHANGED, Give to Finance is now Remitted to Finance: when you hand cash to Finance, press Remitted to Finance under Ending cash on hand. The amount is filled with all your cash: change it to what you gave (you have 500 and give 300: type 300), type who in Finance received it, then Save cash to Finance. The 200 you keep starts tomorrow's report.", path: "/reports/daily" },
-      { text: "NEW, Finance confirms what you remit: until Finance confirms the amount, the record says Waiting for Finance to confirm and the audit of that day cannot be saved. If Finance marks it Not correct, read their note and edit the record; it goes back to Finance to confirm.", path: "/reports/daily" },
-      { text: "NEW, centavos: if your cash has centavos (13,420.53) and you hand over the whole peso (13,421), the button shows Remitted whole amount (+0.47) in place of Save. Press it: the 0.47 you added counts as cash in and your cash ends at zero, not -0.47. If you remit more than your cash by 1 peso or more, you are warned: check the amount first.", path: "/reports/daily" },
-      { text: "WHAT CHANGED, GCash and bank are not cash: they show as Bank / e-wallet (not cash, not counted) and are not in your cash on hand. A batch paid by GCash or bank needs its reference no.; it is added to your Bank Deposits by itself with the MAS.", path: "/reports/daily" },
-      { text: "Mark remitted changed too: it is pressed once for everything a MAS hands over, with the method and the cash count. Read the update December 1: Mark remitted, one handover per MAS, method first, then the cash count.", path: "/updates" },
+      { text: "TODAY, BEFORE YOU ENCODE: open Reports, choose your daily report and your branch, then the Cash count tab. Start of day: today. Cash counted: the total cash you hold for the branch. By denomination (optional): e.g. 1000x3, 500x1, 20x2, 0.50x1. Note: e.g. counted with the branch head. Press Record cash count.", path: "/reports/daily" },
+      { text: "NEW, Finance confirms your count: the list under the form shows it as Waiting for Finance. Finance checks it in Remittances, Cash counts, and confirms it or rejects it with a note. Rejected: read the note, count again and record it again. Record a count again whenever the cash is counted; the latest confirmed count becomes the start.", path: "/reports/daily" },
+      { text: "WHAT CHANGED, no more Cash Beg: once your count is confirmed, every report opens with the Opening cash balance carried from it, by itself. Until then the report warns No cash count confirmed yet for this branch, and uses the opening balance you type on the Opening balance tab.", path: "/reports/daily" },
+      { text: "WHAT CHANGED, new names in the cash summary (same figures): Opening cash balance + Cash receipts (New membership sales, Collections on accounts, Fidelity, Penalties) - Cash disbursements (Operating expenses, Bank deposits, Cash remitted to Finance) = Ending cash on hand (was Remaining Cash on Hand). November reports keep the old names.", path: "/reports/daily" },
+      { text: "WHAT CHANGED, new tab names: Expense is now Expenses, Cash to bank is now Bank deposit, Cash to Finance (the Give to Finance button) is now Remitted to Finance, Cash Beg is now Opening balance. Fidelity, Cash count and Notes stay the same.", path: "/reports/daily" },
+      { text: "HOW TO REMIT TO FINANCE: when you hand cash to Finance at the office, press Remitted to Finance under Ending cash on hand. The Remitted to Finance tab opens with the amount filled in with all your Ending cash on hand. Record each handover on the day you gave it.", path: "/reports/daily" },
+      { text: "Change the amount to what you actually gave: you have 500 and give 300, type 300 (Use Ending cash on hand puts the whole amount back). Received by (Finance) is required: who in Finance took the cash; your browser remembers the last name. MAS and Remarks (e.g. acknowledgement no.) are optional. Press Save cash to Finance.", path: "/reports/daily" },
+      { text: "WHAT CHANGED, what you keep is carried: the 200 you keep stays as your Ending cash on hand and becomes the Opening cash balance of tomorrow's report. You do not type it anywhere.", path: "/reports/daily" },
+      { text: "NEW, Finance confirms each amount you remit: until then the record says Waiting for Finance to confirm, and the audit of that day cannot be saved. Confirmed by shows who confirmed it. Not correct: read Finance's note, then edit the amount or void it; an edited record goes back to Finance to confirm.", path: "/reports/daily" },
+      { text: "NEW, centavos: you have 13,420.53 and hand over the whole 13,421? The form shows Remitted whole amount (+0.47) in place of Save. Press it: the 0.47 is recorded as Added to remit the whole amount, and your cash ends at 0.00, not -0.47. Over by 1 peso or more: a red warning; check the amount, your entries, expenses and deposits first.", path: "/reports/daily" },
+      { text: "WHAT CHANGED, GCash and bank are not cash: New Sales and Collections paid by GCash or bank show a label on the row, are left out of cash and are listed under Memo: not counted in cash. A GCash or bank batch needs its reference no. and goes to Bank deposit by itself. Recording one by hand on Bank deposit? Tick Bank / e-wallet payment (not cash).", path: "/reports/daily" },
+      { text: "UNCHANGED: expenses and cash you deposit to the bank are recorded as before, on Expenses and Bank deposit. Mark remitted also changed from today: read the update December 1: Mark remitted, one handover per MAS.", path: "/reports/daily" },
     ],
   },
   {
@@ -78,14 +84,14 @@ try {
   console.log(`Supabase project: ${project}`);
   const now = new Date().toISOString();
   for (const update of updates) {
-    const titles = [update.title, ...(update.oldTitles ?? [])];
-    const [existing] = await sql`select update_id, status, announced_at from system_updates where title in ${sql(titles)} order by created_at limit 1`;
-    if (existing && existing.status === "Draft" && !existing.announced_at) {
-      // A draft never announced is refreshed with the text above, keeping its ID.
+    const titles = [update.title, ...(update.oldTitles ?? [])], ids = update.ids ?? [""];
+    const [existing] = await sql`select update_id, status from system_updates where update_id in ${sql(ids)} or title in ${sql(titles)} order by (update_id in ${sql(ids)}) desc, created_at limit 1`;
+    if (existing && existing.status === "Draft") {
+      // A draft (never announced, or announced and taken back) is refreshed with the text above, keeping its ID.
       await sql`update system_updates set title = ${update.title}, summary = ${update.summary}, steps = ${sql.json(update.steps)}, audience = ${sql.json(update.audience)}, updated_at = ${now} where update_id = ${existing.update_id}`;
       console.log(`Refreshed draft: ${existing.update_id} ${update.title}`); continue;
     }
-    if (existing) { console.log(`Kept: ${existing.update_id} (${existing.status}, announced before) ${update.title}`); continue; }
+    if (existing) { console.log(`Kept: ${existing.update_id} (${existing.status}) ${update.title}`); continue; }
     const stamp = now.replace(/\D/g, "").slice(0, 14), id = `UPD-${stamp}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
     await sql`insert into system_updates (update_id, title, summary, steps, audience, status, created_at, updated_at, encoded_by_name, encoded_at)
       values (${id}, ${update.title}, ${update.summary}, ${sql.json(update.steps)}, ${sql.json(update.audience)}, 'Draft', ${now}, ${now}, 'System (script)', ${now})`;
