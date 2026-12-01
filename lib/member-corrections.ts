@@ -7,7 +7,7 @@ import { mergeAccountInto, numberingStart, receiptMonthsAt, receiptMonthsIn, ren
 import { entryKey, recordedApplicationNumbers, recordedOrNumbers } from "@/lib/duplicate-entries";
 import { DOI_TIME_MESSAGE, INCOMPLETE_APPLICATION_MESSAGE, isDoiTime, isIncompleteApplicationNumber } from "@/lib/entry-controls";
 import { getBranches, getPrograms } from "@/lib/google-sheets-data";
-import { ageRestrictionError } from "@/lib/program-age";
+import { ageOn, ageRestrictionError } from "@/lib/program-age";
 import { fixedNewSaleAmount } from "@/lib/program-amount-lock";
 import { normalizeOrNumber, orNumberProblem } from "@/lib/or-number";
 import { NO_LETTER_NOTE } from "@/lib/or-no-letter";
@@ -53,8 +53,9 @@ const { collections, member_programs: memberPrograms, members, programs, sales }
 
 export type ReceiptLine = { id: string; orNumber: string; orDate: string; amount: number; account: string; program: string; before: string; after: string };
 export type StatusLine = { account: string; program: string; before: string; after: string };
-export type CorrectionResult = { applied: boolean; summary: string; receipts: ReceiptLine[]; statuses: StatusLine[]; notes: string[] };
-type Work = { summary: string; receipts: ReceiptLine[]; statuses: StatusLine[]; notes: string[]; recordId: string; before: unknown; after: unknown };
+/** memberId: the member the page opens after saving (Add member: the new member). */
+export type CorrectionResult = { applied: boolean; summary: string; receipts: ReceiptLine[]; statuses: StatusLine[]; notes: string[]; memberId?: string };
+type Work = { summary: string; receipts: ReceiptLine[]; statuses: StatusLine[]; notes: string[]; recordId: string; before: unknown; after: unknown; memberId?: string };
 
 class PreviewRollback extends Error { constructor(readonly work: Work) { super("preview"); } }
 
@@ -74,12 +75,12 @@ async function run(module: string, reason: string, apply: boolean, work: (tx: Tr
       return result;
     });
   } catch (error) {
-    if (error instanceof PreviewRollback) return { applied: false, summary: error.work.summary, receipts: error.work.receipts, statuses: error.work.statuses, notes: error.work.notes };
+    if (error instanceof PreviewRollback) return { applied: false, summary: error.work.summary, receipts: error.work.receipts, statuses: error.work.statuses, notes: error.work.notes, memberId: error.work.memberId };
     throw error;
   }
   // The saved repair stands even if the correction log cannot be written; the Audit Log has every change as well.
   await recordCorrection(`Member correction: ${module}`, done.recordId, why, done.before, done.after).catch(() => {});
-  return { applied: true, summary: done.summary, receipts: done.receipts, statuses: done.statuses, notes: done.notes };
+  return { applied: true, summary: done.summary, receipts: done.receipts, statuses: done.statuses, notes: done.notes, memberId: done.memberId };
 }
 
 type Loaded = Awaited<ReturnType<typeof loadAccountData>>;
@@ -745,7 +746,12 @@ async function newSaleAccount(tx: Transaction, input: InsertSaleInput, today: st
  * only when the New Sale changes it (what it paid counts toward a flexible program's payoff, Fully Paid).
  */
 export function insertNewSale(input: InsertSaleInput, reason: string, apply: boolean) {
-  return run("Insert New Sale", reason, apply, async (tx) => {
+  return run("Insert New Sale", reason, apply, (tx) => newSaleWork(tx, input, reason));
+}
+
+/** Insert New Sale's work inside the repair's transaction; Add member runs it for the new member's first account. */
+async function newSaleWork(tx: Transaction, input: InsertSaleInput, reason: string): Promise<Work> {
+  {
     const today = manilaNow().date;
     // A new account in another program is created first; then it gets its New Sale like any account without one.
     const created = text(input.newProgramId) ? await newSaleAccount(tx, input, today) : null;
@@ -821,6 +827,67 @@ export function insertNewSale(input: InsertSaleInput, reason: string, apply: boo
       recordId: id,
       before: { account: created ? null : account.id, newSale: null, ...(statuses.length ? { status: statuses[0].before } : {}) },
       after: { ...(created ? { account: account.id, program: account.programName, doi: account.doi, branch: account.branch } : {}), sale: id, applicationNo, amount, dateRemitted, mas, ...(statuses.length ? { status: statuses[0].after } : {}) },
+    };
+  }
+}
+
+// ---------------------------------------------------------------- 7. add a member who already has a record
+
+export type AddMemberInput = Omit<InsertSaleInput, "enrollmentId" | "memberId"> & {
+  person: {
+    surname: string; firstName: string; middleName?: string; nameExtension?: string; birthdate: string; birthplace?: string; gender?: string; civilStatus?: string;
+    contact?: string; address?: string; claimantName?: string; claimantContact?: string; claimantAddress?: string;
+  };
+  /** The member's PH number from the paper or old-system record; blank gives a new one. */
+  memberNumber?: string;
+};
+
+/**
+ * Adds a member who is missing from the system but already has a record (owner, December 1, 2026: "there is no
+ * feature that lets me add member; put it in the member corrections"), for example a member on paper or in the old
+ * system who was never encoded. The member is created with their details and their first account (program, DOI,
+ * branch, MAS) and its New Sale, saved as already remitted like Insert New Sale (newSaleWork), so nothing enters
+ * Clearing, Remittances or a clerk's report. Their receipts are then added with Insert missing receipt and more
+ * programs with Insert New Sale. Refused when the PH number is taken or a member with the same name and birthdate
+ * is already on record (that is the same person: use Insert New Sale on them).
+ */
+export function addMember(input: AddMemberInput, reason: string, apply: boolean) {
+  return run("Add member", reason, apply, async (tx) => {
+    const today = manilaNow().date;
+    const person = input.person ?? { surname: "", firstName: "", birthdate: "" };
+    const upper = (value: unknown) => text(value).replace(/\s+/g, " ").toUpperCase();
+    const surname = upper(person.surname), firstName = upper(person.firstName), birthdate = text(person.birthdate);
+    if (!surname || !firstName) throw new Error("Enter the member's surname and first name.");
+    if (!validDate(birthdate) || birthdate > today) throw new Error("Enter the member's birthdate (a valid date, not in the future).");
+    const gender = text(person.gender), civilStatus = text(person.civilStatus);
+    if (gender && !["Female", "Male"].includes(gender)) throw new Error("Choose Female or Male, or leave Sex blank.");
+    const [same] = await tx.select({ number: members.member_number }).from(members)
+      .where(and(sql`lower(${members.surname}) = ${surname.toLowerCase()}`, sql`lower(${members.first_name}) = ${firstName.toLowerCase()}`, eq(members.birthdate, birthdate))).limit(1);
+    if (same) throw new Error(`${surname}, ${firstName} born ${showDate(birthdate)} is already member ${same.number}. Open that member and use Insert New Sale to add a program.`);
+    let memberNumber = upper(input.memberNumber);
+    if (memberNumber) {
+      if (memberNumber.length > 40) throw new Error("The PH number is too long.");
+      const [taken] = await tx.select({ id: members.member_id }).from(members).where(sql`lower(${members.member_number}) = ${memberNumber.toLowerCase()}`).limit(1);
+      if (taken) throw new Error(`PH number ${memberNumber} is already another member's. Leave it blank for a new number, or open that member.`);
+    } else memberNumber = await freeMemberNumber(tx);
+
+    const memberId = `MEM-${Date.now()}-ADD${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+    const claimantAddress = text(person.claimantAddress);
+    await tx.insert(members).values({
+      member_id: memberId, member_number: memberNumber, surname, first_name: firstName, middle_name: upper(person.middleName) || null, name_extension: upper(person.nameExtension) || null,
+      birthdate, birthplace: text(person.birthplace) || null, gender: gender || null, age: ageOn(birthdate, today), civil_status: civilStatus || null, member_contact: text(person.contact) || null,
+      address: text(person.address) || null, claimant_name: upper(person.claimantName) || null, claimant_contact: text(person.claimantContact) || null,
+      claimant_same_address: !claimantAddress && Boolean(text(person.claimantName)), claimant_address: claimantAddress || null, status: "Active",
+    });
+    // The first account and its New Sale, exactly as Insert New Sale makes a new account (age rule, branch, MAS, amount, application number).
+    const sale = await newSaleWork(tx, { ...input, memberId }, reason);
+    return {
+      ...sale,
+      summary: `New member ${memberNumber} ${surname}, ${firstName} (born ${showDate(birthdate)}). ${sale.summary}`,
+      notes: [...sale.notes, "After saving, the new member opens here: add their receipts with Insert missing receipt, other programs with Insert New Sale, and beneficiaries in Members."],
+      recordId: memberId, memberId,
+      before: { member: null },
+      after: { member: memberId, memberNumber, surname, firstName, birthdate, ...(sale.after as object) },
     };
   });
 }

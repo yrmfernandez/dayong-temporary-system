@@ -5614,6 +5614,42 @@ test('Member Corrections: insert a missing New Sale on an account, NS or with re
   assert.equal((await query("select count(*)::int as n from member_programs where member_id = 'MEM-1'"))[0].n, 3, 'the member keeps the accounts they had');
 });
 
+test('Member Corrections: add a member who already has a record, with the first program and its New Sale (December 1, 2026)', async () => {
+  const h = harness(correctionAdmin);
+  await seedCorrectionMember();
+  await pglite.query("update members set birthdate = '1980-05-05' where member_id = 'MEM-1'");
+  await seed('branches', [{ branch_id: 'B1', branch_name_code: 'BR-1', status: 'active' }]);
+  const post = correctionPost(h.load('app/api/member-corrections/route.ts'));
+  const person = { surname: 'Reyes', firstName: 'Lito', middleName: 'Cruz', birthdate: '1975-03-04', gender: 'Male', civilStatus: 'Married', contact: '09170000000', address: 'Purok 2', claimantName: 'Nena Reyes' };
+  const add = { tool: 'add', input: { person, newProgramId: 'DP-350', doi: '2026-06-01', branch: 'BR-1', mas: 'Maria', applicationNo: 'APP-ADD-1' } };
+
+  assert.match((await post({ ...add, input: { ...add.input, person: { ...person, birthdate: '' } } })).body.message, /birthdate/);
+  assert.match((await post({ ...add, input: { ...add.input, person: { ...person, surname: 'santos', firstName: 'Ana', birthdate: '1980-05-05' } } })).body.message, /already member PH-1/, 'the same person is refused');
+  assert.match((await post({ ...add, input: { ...add.input, memberNumber: 'ph-1' } })).body.message, /already another member/);
+  assert.match((await post({ ...add, input: { ...add.input, branch: 'Nowhere' } })).body.message, /Choose the branch/);
+  const preview = await post(add);
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  assert.equal(preview.body.result.applied, false);
+  assert.match(preview.body.result.summary, /^New member PH-\d{8} REYES, LITO \(born Mar 4, 1975\)\. New D-350 account ENR-\S+ of PH-\d{8} \(DOI Jun 1, 2026, BR-1, MAS Maria\) with New Sale SALE-FIX-\S+ \(application APP-ADD-1, ₱350/);
+  assert.equal((await query("select count(*)::int as n from members where surname = 'REYES'"))[0].n, 0, 'a preview saves nothing');
+
+  const saved = await post({ ...add, input: { ...add.input, memberNumber: 'PH-00001234' }, apply: true, reason: 'Paper record, member never encoded' });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const [member] = await query("select member_id, member_number, surname, first_name, middle_name, birthdate::text as birthdate, gender, civil_status, age, claimant_name, claimant_same_address, status from members where surname = 'REYES'");
+  assert.equal(saved.body.result.memberId, member.member_id, 'the page opens the new member');
+  assert.deepEqual([member.member_number, member.first_name, member.middle_name, member.birthdate, member.gender, member.civil_status, member.claimant_name, member.claimant_same_address, member.status], ['PH-00001234', 'LITO', 'CRUZ', '1975-03-04', 'Male', 'Married', 'NENA REYES', true, 'Active']);
+  assert.ok(member.age >= 51, 'the age is worked out from the birthdate');
+  const [account] = await query(`select program_id, doi::text as doi, branch_id from member_programs where member_id = '${member.member_id}'`);
+  assert.deepEqual(Object.values(account), ['DP-350', '2026-06-01', 'B1']);
+  const [sale] = await query("select application_no, member_number, surname, remittance_status, linked_remittance_id from sales where application_no = 'APP-ADD-1'");
+  assert.deepEqual(Object.values(sale), ['APP-ADD-1', 'PH-00001234', 'REYES', 'Remitted', null], 'saved as already remitted');
+  assert.equal((await query(`select count(*)::int as n from record_corrections where record_id = '${member.member_id}'`))[0].n, 1, 'the reason is kept');
+
+  // Its receipts then go in with Insert missing receipt.
+  const receipt = await post({ tool: 'insert', input: { enrollmentId: (await query(`select enrollment_id from member_programs where member_id = '${member.member_id}'`))[0].enrollment_id, orNumber: '501 A', orDate: '2026-07-05', amount: 350, months: 1 }, apply: true, reason: 'Receipt on the paper record' });
+  assert.equal(receipt.status, 200, JSON.stringify(receipt.body));
+});
+
 test('Member Corrections: move receipts between accounts of a member, and split a member into two people', async () => {
   const h = harness(correctionAdmin);
   await seedCorrectionMember();

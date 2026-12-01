@@ -2,7 +2,7 @@
 
 import { OrNoLetterCheck } from "@/components/or-no-letter-check";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { UserRoundCog } from "lucide-react";
+import { UserPlus, UserRoundCog } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -43,6 +43,8 @@ const field = "h-9 w-full rounded-md border bg-background px-3 text-sm";
 export default function MemberCorrectionsPage() {
   const [member, setMember] = useState<Member | null>(null);
   const [tool, setTool] = useState<Tool>("coverage");
+  // Correct a member already in the system, or add one who is missing but has a record (owner, December 1, 2026).
+  const [mode, setMode] = useState<"correct" | "add">("correct");
   const [error, setError] = useState("");
   const load = useCallback(async (id: string) => {
     setError("");
@@ -59,11 +61,19 @@ export default function MemberCorrectionsPage() {
       <div className="flex items-center gap-3"><div className="rounded-xl bg-violet-95 p-3 text-violet-40"><UserRoundCog className="size-6" /></div>
         <div><h1 className="text-2xl font-bold">Member Corrections</h1><p className="text-sm text-violet-30/80">Repair a member&apos;s records: coverage and NOPs, receipts on the wrong account, a missing receipt or New Sale, a duplicate member, or two people under one member. Every tool shows the exact result before anything is saved; saving needs a reason and is kept in the Audit Log and Record Corrections.</p></div></div>
     </header>
-    <Card><CardContent className="space-y-3 pt-5">
+    <div role="tablist" aria-label="Correct or add a member" className="flex flex-wrap gap-2">
+      {([["correct", "Correct member"], ["add", "Add member"]] as const).map(([id, label]) => <Button key={id} type="button" role="tab" aria-selected={mode === id} variant={mode === id ? "default" : "outline"} onClick={() => setMode(id)}>
+        {id === "add" ? <UserPlus className="size-4" /> : <UserRoundCog className="size-4" />}{label}</Button>)}
+    </div>
+    {mode === "add" && <>
+      <p className="text-sm text-muted-foreground">Add a member who is not in the system but already has a record (on paper or in the old system): their details, their first program with its New Sale, saved as already remitted so nothing enters Clearing, Remittances or a clerk&apos;s report. After saving, the member opens under Correct member to add their receipts with Insert missing receipt.</p>
+      <AddMemberPanel onAdded={(id) => { setMode("correct"); setTool("insert"); void load(id); }} />
+    </>}
+    {mode === "correct" && <Card><CardContent className="space-y-3 pt-5">
       <MemberPicker label="Member" onPick={(found) => void load(found.id)} />
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-    </CardContent></Card>
-    {member && <>
+    </CardContent></Card>}
+    {mode === "correct" && member && <>
       <MemberSummary member={member} />
       <div role="tablist" className="flex flex-wrap gap-1 border-b">{TOOLS.map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tool === id} onClick={() => setTool(id)} className={`border-b-2 px-3 py-2.5 text-sm font-medium ${tool === id ? "border-primary text-foreground" : "border-transparent text-muted-foreground"}`}>{label}</button>)}</div>
       <p className="text-sm text-muted-foreground">{TOOLS.find(([id]) => id === tool)?.[2]}</p>
@@ -364,7 +374,13 @@ function ToolPanel({ tool, member, onSaved }: { tool: Tool; member: Member; onSa
 
     <div className="flex flex-wrap items-center gap-3"><Button type="button" variant="outline" disabled={busy} onClick={() => void send(false)}>{busy && !preview ? "Working out..." : "Preview"}</Button>{message && <p role="status" className="text-sm">{message}</p>}</div>
 
-    {preview && <div className="space-y-3 rounded-lg border border-primary/40 bg-primary/5 p-3">
+    {preview && <PreviewSave preview={preview} reason={reason} setReason={setReason} busy={busy} onSave={() => void send(true)} />}
+  </CardContent></Card>;
+}
+
+/** The preview of a repair (nothing saved yet), and the reason and Save correction under it. */
+function PreviewSave({ preview, reason, setReason, busy, onSave }: { preview: Result; reason: string; setReason: (value: string) => void; busy: boolean; onSave: () => void }) {
+  return <div className="space-y-3 rounded-lg border border-primary/40 bg-primary/5 p-3">
       <p className="text-sm font-semibold">Preview: nothing is saved yet</p>
       <p className="text-sm">{preview.summary}</p>
       {preview.statuses.length > 0 && <ul className="text-sm">{preview.statuses.map((item) => <li key={item.account}>{item.program} {item.account}: status {item.before} → <strong>{item.after}</strong></li>)}</ul>}
@@ -373,8 +389,75 @@ function ToolPanel({ tool, member, onSaved }: { tool: Tool; member: Member; onSa
       {preview.notes.map((note) => <p key={note} className="text-xs text-muted-foreground">{note}</p>)}
       <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
         <div className="space-y-1"><Label htmlFor="fix-reason">Reason (required)</Label><Input id="fix-reason" maxLength={300} placeholder="e.g. Owner confirmed from the paper record: January is NOP 31" value={reason} onChange={(event) => setReason(event.target.value)} /></div>
-        <Button type="button" disabled={busy || reason.trim().length < 5} onClick={() => void send(true)}>{busy ? "Saving..." : "Save correction"}</Button>
+        <Button type="button" disabled={busy || reason.trim().length < 5} onClick={onSave}>{busy ? "Saving..." : "Save correction"}</Button>
       </div>
-    </div>}
+    </div>;
+}
+
+const CIVIL_STATUSES = ["Single", "Married", "Widowed", "Separated", "Live-in"];
+
+/**
+ * Add member (owner, December 1, 2026): a member missing from the system who already has a record. Their details,
+ * first program and its New Sale (lib/member-corrections.ts addMember); previewed first, saved with a reason.
+ */
+function AddMemberPanel({ onAdded }: { onAdded: (memberId: string) => void }) {
+  const [form, setForm] = useState<Record<string, string>>({});
+  const [programs, setPrograms] = useState<Array<{ id: string; name: string; rate: number }>>([]);
+  const [branches, setBranches] = useState<string[]>([]);
+  const [preview, setPreview] = useState<Result | null>(null);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const set = (key: string, value: string) => { setForm((current) => ({ ...current, [key]: value })); setPreview(null); };
+  useEffect(() => {
+    fetch("/api/member-corrections?programs=1", { cache: "no-store" }).then((response) => response.json()).then((result) => setPrograms(result.programs ?? [])).catch(() => setPrograms([]));
+    fetch("/api/member-corrections?branches=1", { cache: "no-store" }).then((response) => response.json()).then((result) => setBranches(result.branches ?? [])).catch(() => setBranches([]));
+  }, []);
+  const input = {
+    memberNumber: form.memberNumber || undefined,
+    person: { surname: form.surname ?? "", firstName: form.firstName ?? "", middleName: form.middleName, nameExtension: form.nameExtension, birthdate: form.birthdate ?? "", birthplace: form.birthplace,
+      gender: form.gender, civilStatus: form.civilStatus, contact: form.contact, address: form.address, claimantName: form.claimantName, claimantContact: form.claimantContact, claimantAddress: form.claimantAddress },
+    newProgramId: form.program ?? "", doi: form.doi ?? "", doiTime: form.doiTime || undefined, branch: form.branch ?? "", mas: form.mas ?? "",
+    applicationNo: form.applicationNo ?? "", amountPaid: form.amount ? Number(form.amount) : undefined, dateRemitted: form.dateRemitted || undefined,
+  };
+  async function send(apply: boolean) {
+    setBusy(true); setMessage("");
+    try {
+      const response = await fetch("/api/member-corrections", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tool: "add", input, reason, apply }) });
+      const result = await response.json();
+      if (!response.ok || !result.success) throw new Error(result.message || "Unable to work out the new member.");
+      if (apply) { setPreview(null); setReason(""); setForm({}); setMessage(`Saved. ${result.result.summary}`); if (result.result.memberId) onAdded(result.result.memberId); }
+      else setPreview(result.result);
+    } catch (failure) { setPreview(null); setMessage(failure instanceof Error ? failure.message : "Unable to work out the new member."); }
+    finally { setBusy(false); }
+  }
+  const text = (key: string, label: string, props: Record<string, unknown> = {}) => <div className="space-y-1"><Label htmlFor={`add-${key}`}>{label}</Label>
+    <Input id={`add-${key}`} value={form[key] ?? ""} onChange={(event) => set(key, event.target.value)} {...props} /></div>;
+  const choice = (key: string, label: string, options: Array<[string, string]>, empty: string) => <div className="space-y-1"><Label htmlFor={`add-${key}`}>{label}</Label>
+    <select id={`add-${key}`} className={field} value={form[key] ?? ""} onChange={(event) => set(key, event.target.value)}><option value="">{empty}</option>{options.map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></div>;
+
+  return <Card><CardContent className="space-y-5 pt-5">
+    <fieldset className="space-y-3"><legend className="text-sm font-semibold">Member</legend>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {text("surname", "Surname *")}{text("firstName", "First name *")}{text("middleName", "Middle name")}
+        {text("nameExtension", "Extension (Jr, Sr)")}{text("birthdate", "Birthdate *", { type: "date", max: manilaToday() })}{text("birthplace", "Birthplace")}
+        {choice("gender", "Sex", [["Female", "Female"], ["Male", "Male"]], "Not recorded")}{choice("civilStatus", "Civil status", CIVIL_STATUSES.map((value) => [value, value]), "Not recorded")}{text("contact", "Contact number", { inputMode: "tel" })}
+        <div className="sm:col-span-2">{text("address", "Address")}</div>{text("memberNumber", "PH number (optional)", { placeholder: "blank: a new number" })}
+      </div>
+    </fieldset>
+    <fieldset className="space-y-3"><legend className="text-sm font-semibold">Claimant (optional)</legend>
+      <div className="grid gap-3 sm:grid-cols-3">{text("claimantName", "Claimant name")}{text("claimantContact", "Claimant contact")}{text("claimantAddress", "Claimant address", { placeholder: "blank: same as the member" })}</div>
+    </fieldset>
+    <fieldset className="space-y-3"><legend className="text-sm font-semibold">First program and its New Sale</legend>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {choice("program", "Program *", programs.map((item) => [item.id, `${item.name} · ${formatPeso(item.rate)}`]), "Choose the program")}
+        {text("doi", "DOI *", { type: "date", max: manilaToday() })}{text("doiTime", "DOI time (optional)", { type: "time" })}
+        {choice("branch", "Branch *", branches.map((name) => [name, name]), "Choose the branch")}{text("mas", "MAS *", { placeholder: "MAS name" })}{text("applicationNo", "Application number *", { placeholder: "as on the application form" })}
+        {text("amount", "Amount paid", { type: "number", min: "0.01", step: "0.01", placeholder: "the program's New Sale amount" })}{text("dateRemitted", "Date remitted", { type: "date", min: form.doi, max: manilaToday() })}
+      </div>
+      <p className="text-xs text-muted-foreground">Blank amount: the program&apos;s New Sale amount (fixed unless editing is allowed in Programs). Blank date remitted: the DOI. A member with the same name and birthdate already on record is refused: open them under Correct member and use Insert New Sale.</p>
+    </fieldset>
+    <div className="flex flex-wrap items-center gap-3"><Button type="button" variant="outline" disabled={busy} onClick={() => void send(false)}>{busy && !preview ? "Working out..." : "Preview"}</Button>{message && <p role="status" className="text-sm">{message}</p>}</div>
+    {preview && <PreviewSave preview={preview} reason={reason} setReason={setReason} busy={busy} onSave={() => void send(true)} />}
   </CardContent></Card>;
 }
