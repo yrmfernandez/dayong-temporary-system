@@ -34,6 +34,12 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### MAS Report for the CEO and President (2026-12-02)
+
+- **Asked (owner):** add MAS report to the CEO and President role.
+- **Done:** `/mas-report` in the CEO and President default pages (`lib/access-control.ts` roleRoutes) and always added for them in `accessibleRoutes`, so a CEO or President whose pages were set in Roles still has it; **MAS Report** in the executive sidebar under Reports (`lib/navigation.ts`). They see every active branch (`masReportSeesEveryBranch` already counted CEO and President). Access test extended. Type check, lint and build pass; not tried in a browser; no migration.
+- **Status:** done: access, sidebar, test, docs. In progress: none. To do (owner): push; open MAS Report signed in as CEO or President.
+
 ### Report: Total net, non-cash transfers typed by hand; short / over names its likely cause (2026-12-02)
 
 - **Asked (owner):** in reports, a bank deposit / GCash / transfer the clerk encodes by hand does not update **Non-cash transfers recorded**, and there is no total net (cash + non-cash). In Remittances there are too many over / short, probably from Fidelity, penalty and changed months paid: the system should detect them.

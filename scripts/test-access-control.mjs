@@ -246,6 +246,12 @@ test("MAS-Officer has the MAS pages plus MAS Report, for the branches where they
   assert.equal(isMasOfficerRole("MAS"), false);
   for (const role of ["MAS", "Collector", "Entry Clerk", "HR Officer"]) assert.equal(access([role], "/mas-report"), false, role);
   assert.equal(access(["Administrator"], "/mas-report"), true);
+  // CEO and President (owner, December 2, 2026): every branch, even with their pages set in Roles before.
+  for (const role of ["CEO", "President"]) {
+    assert.equal(access([role], "/mas-report"), true, role);
+    assert.equal(canAccessPath({ roleNames: [role], permissions, rolePages: { [role.toLowerCase()]: ["/company-reports"] } }, "/mas-report"), true, `${role} configured in Roles`);
+    assert.equal(masReportSeesEveryBranch([role]), true, role);
+  }
   // Branches: a MAS-Officer only their own; with a role that oversees every branch, all of them.
   assert.equal(masReportSeesEveryBranch(["MAS-Officer"]), false);
   assert.equal(masReportSeesEveryBranch(["MAS-Officer", "Entry Clerk"]), false, "Entry Clerk does not widen it");

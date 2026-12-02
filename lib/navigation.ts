@@ -106,7 +106,7 @@ const workspaces: Record<string, NavSection[]> = {
   ],
   executive: [
     { title: "Overview", items: [page.dashboard] },
-    { title: "Reports", items: [page.companyReports, page.userReports, page.mam, page.soa] },
+    { title: "Reports", items: [page.companyReports, page.userReports, page.masReport, page.mam, page.soa] },
     { title: "Directory", items: [page.members, page.searchRecords] },
     { title: "People", items: [page.attendanceTracking] },
     { title: "My HR", items: [page.attendance, page.myNotices, page.updates] },

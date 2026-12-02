@@ -17,8 +17,8 @@ const roleRoutes: Record<string, string[]> = {
   administrator: ["*"],
   admin: ["*"],
   // The executive workspace is the analytics dashboard, Company Reports, Report Review, MAM, Statements of Account, Members, and attendance; it does not receive the shared employee pages.
-  ceo: ["/", "/company-reports", "/admin-reports", "/mam", "/soa", "/members", "/search-records", "/attendance-tracking", "/attendance", "/settings"],
-  president: ["/", "/company-reports", "/admin-reports", "/mam", "/soa", "/members", "/search-records", "/attendance-tracking", "/attendance", "/settings"],
+  ceo: ["/", "/company-reports", "/admin-reports", "/mas-report", "/mam", "/soa", "/members", "/search-records", "/attendance-tracking", "/attendance", "/settings"],
+  president: ["/", "/company-reports", "/admin-reports", "/mas-report", "/mam", "/soa", "/members", "/search-records", "/attendance-tracking", "/attendance", "/settings"],
   "hr officer": ["/", "/todays-entries", "/audit", "/dropouts", "/employees", "/branches", "/attendance", "/attendance-reviews", "/attendance-tracking", "/leave-requests", "/leave-approvals", "/settings"],
   hr: ["/", "/todays-entries", "/audit", "/dropouts", "/employees", "/branches", "/attendance", "/attendance-reviews", "/attendance-tracking", "/leave-requests", "/leave-approvals", "/settings"],
   finance: ["/", "/audit", "/members", "/search-records", "/fully-paid", "/clearing", "/remittances", "/mam", "/programs", "/expenses", "/cash-transactions", "/vendor-payables", "/commissions", "/payroll", "/fidelity", "/history", "/inventory", "/deceased-members", "/attendance", "/attendance-tracking", "/leave-requests", "/settings"],
@@ -146,6 +146,9 @@ export function accessibleRoutes(context: AccessContext) {
   if (context.permissions.manageUsers) ["/employees", "/user-accounts", "/roles", "/history", "/programs", "/branches"].forEach((route) => routes.add(route));
   if (context.permissions.manageAttendance) ["/attendance", "/attendance-reviews", "/attendance-tracking", "/leave-requests", "/leave-approvals"].forEach((route) => routes.add(route));
   if (context.permissions.viewAttendanceReports) ["/attendance-reviews", "/attendance-tracking"].forEach((route) => routes.add(route));
+  // MAS Report for the CEO and President (owner, December 2, 2026), every branch (masReportSeesEveryBranch), even when
+  // their pages were set in Roles before it was added.
+  if (names.some((role) => executiveRoles.includes(role))) routes.add("/mas-report");
   return [...routes];
 }
 
