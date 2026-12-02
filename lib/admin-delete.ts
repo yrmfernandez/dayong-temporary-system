@@ -1,5 +1,6 @@
 import { sql, type SQL } from "drizzle-orm";
 
+import { releasePendingUses } from "@/lib/pending-cash";
 import type { SessionUser } from "@/lib/auth";
 import { isAdministratorRole } from "@/lib/access-control";
 import { currentDb, encodedBy, inTransaction, schema, type Queryable } from "@/lib/db";
@@ -185,6 +186,8 @@ export async function deleteRecord(kind: DeleteKind, id: string, reasonRaw: stri
       await tx.execute(sql`delete from members where member_id in (${list(members)})`);
       if (plan.withEntries) await tx.execute(sql`delete from remittances where remittance_id in (${list(remittances)})`);
       const entryIds = [...collections, ...sales];
+      // Pending cash these entries took is pending again (lib/pending-cash.ts).
+      await releasePendingUses(entryIds);
       if (entryIds.length) {
         await tx.execute(sql`delete from copy_exceptions where record_id in (${list([...entryIds, ...enrollments, ...members])})`);
         // Receipt photos list the entries they show; a photo left with none is removed.

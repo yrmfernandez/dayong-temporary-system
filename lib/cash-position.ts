@@ -97,7 +97,8 @@ export async function confirmedCountsOn(employeeId: string, day: string): Promis
 /**
  * The cash in from the entries a clerk encoded, by lowercase branch and Manila day encoded, from `from` to `to`: the
  * company share (Net) of cash payments only (the report's rule: a blank method is cash; `cashNames` from Master Data),
- * plus Fidelity and penalty with the batches. One grouped query, so a report can start months after the count.
+ * plus Fidelity and penalty with the cash batches only (owner, December 2, 2026: on a bank or e-wallet batch they come
+ * with the transfer, not as cash). One grouped query, so a report can start months after the count.
  */
 export async function entryCashByDay(employeeId: string, from: string, to: string, cashNames: Set<string>) {
   if (from > to) return [] as Array<{ branch: string; day: string; cashNet: number; fidelity: number; penalty: number }>;
@@ -106,11 +107,13 @@ export async function entryCashByDay(employeeId: string, from: string, to: strin
   const result = await getDb().execute(sql`
     select branch, day, sum(cash_net)::float8 as "cashNet", sum(fidelity)::float8 as fidelity, sum(penalty)::float8 as penalty from (
       select lower(trim(coalesce(branch, ''))) as branch, ((coalesce(encoded_at, date_created)) at time zone 'Asia/Manila')::date::text as day,
-        case when ${isCash("payment_method")} then least(coalesce(remittance_amount, amount_paid, 0), coalesce(amount_paid, 0)) else 0 end as cash_net, coalesce(fidelity_amount, 0) as fidelity, coalesce(penalty_amount, 0) as penalty
+        case when ${isCash("payment_method")} then least(coalesce(remittance_amount, amount_paid, 0), coalesce(amount_paid, 0)) else 0 end as cash_net,
+        case when ${isCash("payment_method")} then coalesce(fidelity_amount, 0) else 0 end as fidelity, case when ${isCash("payment_method")} then coalesce(penalty_amount, 0) else 0 end as penalty
       from sales where encoded_by_employee_id = ${employeeId} and ((coalesce(encoded_at, date_created)) at time zone 'Asia/Manila')::date between ${from}::date and ${to}::date
       union all
       select lower(trim(coalesce(branch, ''))), ((coalesce(encoded_at, created_at)) at time zone 'Asia/Manila')::date::text,
-        case when ${isCash("remittance_method")} then least(coalesce(remittance_amount, amount_collected, 0), coalesce(amount_collected, 0)) else 0 end, coalesce(fidelity_amount, 0), coalesce(penalty_amount, 0)
+        case when ${isCash("remittance_method")} then least(coalesce(remittance_amount, amount_collected, 0), coalesce(amount_collected, 0)) else 0 end,
+        case when ${isCash("remittance_method")} then coalesce(fidelity_amount, 0) else 0 end, case when ${isCash("remittance_method")} then coalesce(penalty_amount, 0) else 0 end
       from collections where encoded_by_employee_id = ${employeeId} and lower(coalesce(status, '')) = 'posted'
         and ((coalesce(encoded_at, created_at)) at time zone 'Asia/Manila')::date between ${from}::date and ${to}::date
     ) entries group by branch, day`);

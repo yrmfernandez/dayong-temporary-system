@@ -1,0 +1,204 @@
+import { and, asc, eq, inArray, lte, ne, sql } from "drizzle-orm";
+
+import { currentDb, encodedBy, inTransaction, schema } from "@/lib/db";
+import { CARRY_START } from "@/lib/cash-carry";
+import { getEncoder } from "@/lib/encoder-context";
+import { createReadableId } from "@/lib/readable-id";
+import { manilaNow } from "@/lib/remittance-deadline";
+import { validDate } from "@/lib/manila-date";
+import { toCents } from "@/lib/money";
+
+/**
+ * Pending cash, per MAS (owner, December 2, 2026; mockup approved the same day; from CARRY_START).
+ *
+ * The cash a MAS handed to the Entry Clerk that is encoded on a later day. Before, the clerk typed one amount, "Pending
+ * cash, to be encoded", on the report; nothing told when it was encoded, whether all of it was, or whose it was.
+ *
+ *   1. The clerk records a line on the report's Notes tab: the MAS, the amount, Collections / New Sales / Both, the day
+ *      received (the report's day) and a note.
+ *   2. A later Cash batch of that MAS saved by the same clerk for the same branch shows the open lines; the clerk says
+ *      how much of the batch is that pending cash (filled in oldest first). The batch then expects only the rest as cash
+ *      counted, so a batch with pending cash and new cash of the day works out the short or over on the new cash only.
+ *      A batch may take part of a line (Partly encoded); the rest stays pending.
+ *   3. The rest that will not be encoded is closed: returned to the MAS, typed wrong, or encoded elsewhere.
+ *
+ * Cash on hand: a report's pending cash is what is still pending at the end of its last day (it is real cash held). It
+ * is not carried: the entries bring it in when encoded. A confirmed cash count holds the pending cash too, so the carry
+ * from a count takes out the lines still pending at the count (lib/clerk-report.ts cashHeldAtStart).
+ *
+ * The lines belong to the clerk who recorded them (cash on hand is per clerk and branch). Not flagged in Exceptions or
+ * Audits (owner, December 2, 2026: it is counted in their cash on hand, and may be remitted to Finance the same day).
+ */
+const text = (value: unknown) => String(value ?? "").trim();
+const round = (value: number) => Math.round(value * 100) / 100;
+const branchKey = (value: unknown) => text(value).toLowerCase();
+const { pending_cash: lines, pending_cash_uses: uses } = schema;
+
+export const PENDING_KINDS = ["Collections", "New Sales", "Both"] as const;
+export type PendingKind = (typeof PENDING_KINDS)[number];
+export const CLOSE_KINDS = ["Returned to the MAS", "Typed wrong", "Encoded elsewhere"] as const;
+
+export type PendingUse = { id: string; entryKind: string; entryIds: string[]; amount: number; appliedOn: string; by: string };
+export type PendingLine = {
+  id: string; employeeId: string; branch: string; masEmployeeId: string; masName: string; kind: PendingKind; amount: number; receivedOn: string; note: string;
+  /** As of the day asked for: encoded by batches, closed, and still pending. */
+  encoded: number; closed: number; left: number; status: "Not encoded" | "Partly encoded" | "Encoded" | "Closed";
+  closeKind: string; closeReason: string; closedOn: string; uses: PendingUse[]; recordedBy: string;
+};
+
+/** The line as of the end of `day` (uses and a closing after it do not count yet). */
+function lineAsOf(row: typeof lines.$inferSelect, rowUses: Array<typeof uses.$inferSelect>, day: string): PendingLine {
+  const counted = rowUses.filter((use) => text(use.applied_on) <= day);
+  const encoded = round(counted.reduce((total, use) => total + Number(use.amount), 0));
+  const closed = row.closed_on && text(row.closed_on) <= day ? Number(row.closed_amount) || 0 : 0;
+  const left = round(Number(row.amount) - encoded - closed);
+  const status = left > 0 ? (encoded > 0 ? "Partly encoded" : "Not encoded") : closed > 0 ? "Closed" : "Encoded";
+  return {
+    id: row.pending_id, employeeId: row.employee_id, branch: row.branch, masEmployeeId: text(row.mas_employee_id), masName: row.mas_name,
+    kind: (PENDING_KINDS as readonly string[]).includes(row.entry_kind) ? row.entry_kind as PendingKind : "Collections", amount: Number(row.amount),
+    receivedOn: text(row.received_on), note: text(row.note), encoded, closed, left: Math.max(0, left), status,
+    closeKind: closed ? text(row.close_kind) : "", closeReason: closed ? text(row.close_reason) : "", closedOn: closed ? text(row.closed_on) : "",
+    uses: counted.map((use) => ({ id: use.use_id, entryKind: use.entry_kind, entryIds: use.entry_ids ?? [], amount: Number(use.amount), appliedOn: text(use.applied_on), by: text(use.encoded_by_name) })),
+    recordedBy: text(row.encoded_by_name),
+  };
+}
+
+/** A clerk's lines (not voided) received on or before `day`, as of the end of `day`; `branch` "" = every branch. */
+export async function pendingLines(employeeId: string, day: string, branch = ""): Promise<PendingLine[]> {
+  const rows = await currentDb().select().from(lines)
+    .where(and(eq(lines.employee_id, employeeId), ne(lines.status, "Voided"), lte(lines.received_on, day)))
+    .orderBy(asc(lines.received_on), asc(lines.row_seq));
+  const mine = rows.filter((row) => !branch || branchKey(row.branch) === branchKey(branch));
+  if (!mine.length) return [];
+  const used = await currentDb().select().from(uses).where(inArray(uses.pending_id, mine.map((row) => row.pending_id))).orderBy(asc(uses.applied_on), asc(uses.row_seq));
+  return mine.map((row) => lineAsOf(row, used.filter((use) => use.pending_id === row.pending_id), day));
+}
+
+/** The cash still pending at the end of a day, from lines read as of that day. */
+export const pendingLeft = (list: PendingLine[], branch = "") => round(list.filter((line) => !branch || branchKey(line.branch) === branchKey(branch)).reduce((total, line) => total + line.left, 0));
+
+function lineFields(input: Record<string, unknown>) {
+  const amount = round(Number(input.amount));
+  const masName = text(input.masName).slice(0, 150), masEmployeeId = text(input.masEmployeeId).slice(0, 60);
+  const kind = text(input.kind) || "Collections";
+  if (!masName) throw new Error("Choose the MAS whose cash this is.");
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter the amount received.");
+  if (!(PENDING_KINDS as readonly string[]).includes(kind)) throw new Error("Choose Collections, New Sales or Both.");
+  return { mas_name: masName, mas_employee_id: masEmployeeId || null, entry_kind: kind, amount, note: text(input.note).slice(0, 300) || null };
+}
+
+/** Records a line on the clerk's report of `received_on` (from CARRY_START, not after today). */
+export async function addPendingCash(input: Record<string, unknown>, clerk: { employeeId: string; name: string; branch: string }, today = manilaNow().date) {
+  getEncoder();
+  const fields = lineFields(input), receivedOn = text(input.date);
+  if (!text(clerk.branch)) throw new Error("Choose the branch of the report.");
+  if (!validDate(receivedOn) || receivedOn < CARRY_START) throw new Error(`Pending cash per MAS is recorded from ${CARRY_START}.`);
+  if (receivedOn > today) throw new Error("The day received cannot be after today.");
+  const id = createReadableId("PND");
+  await currentDb().insert(lines).values({ pending_id: id, employee_id: clerk.employeeId, employee_name: clerk.name, branch: clerk.branch, received_on: receivedOn, status: "Open", ...fields, ...encodedBy() });
+  return { id };
+}
+
+async function lockLine(id: string) {
+  const [row] = await currentDb().select().from(lines).where(eq(lines.pending_id, text(id))).for("update");
+  if (!row || row.status === "Voided") throw new Error("Pending cash not found.");
+  return row;
+}
+async function usesOf(id: string) { return currentDb().select().from(uses).where(eq(uses.pending_id, id)); }
+const owns = (row: typeof lines.$inferSelect, by: { employeeId: string; isAdmin: boolean }) => by.isAdmin || row.employee_id === by.employeeId;
+
+/** Edits the MAS, amount, kind or note, while nothing of it is encoded or closed. */
+export async function editPendingCash(id: string, input: Record<string, unknown>, by: { employeeId: string; isAdmin: boolean }) {
+  getEncoder();
+  const fields = lineFields(input);
+  await inTransaction(async () => {
+    const row = await lockLine(id);
+    if (!owns(row, by)) throw new Error("You can edit only pending cash you recorded.");
+    if ((await usesOf(row.pending_id)).length || row.closed_on) throw new Error("Part of this pending cash is already encoded or closed: it can no longer be edited. Close the rest instead.");
+    await currentDb().update(lines).set(fields).where(eq(lines.pending_id, row.pending_id));
+  });
+}
+
+/** Voids a line recorded by mistake, while nothing of it is encoded or closed. */
+export async function voidPendingCash(id: string, reason: string, by: { employeeId: string; isAdmin: boolean }) {
+  getEncoder();
+  if (text(reason).length < 3) throw new Error("Give the reason for voiding the pending cash.");
+  await inTransaction(async () => {
+    const row = await lockLine(id);
+    if (!owns(row, by)) throw new Error("You can void only pending cash you recorded.");
+    if ((await usesOf(row.pending_id)).length || row.closed_on) throw new Error("Part of this pending cash is already encoded or closed: it cannot be voided. Close the rest instead.");
+    await currentDb().update(lines).set({ status: "Voided", void_reason: text(reason).slice(0, 300) }).where(eq(lines.pending_id, row.pending_id));
+  });
+}
+
+/** Closes the rest that will not be encoded, today: it leaves the cash on hand of today's report. */
+export async function closePendingCash(id: string, input: { kind?: unknown; reason?: unknown }, by: { employeeId: string; isAdmin: boolean; name: string }, today = manilaNow().date) {
+  getEncoder();
+  const kind = text(input.kind), reason = text(input.reason);
+  if (!(CLOSE_KINDS as readonly string[]).includes(kind)) throw new Error("Choose what happened to the rest: returned to the MAS, typed wrong, or encoded elsewhere.");
+  if (reason.length < 3) throw new Error("Give the reason for closing the rest.");
+  return inTransaction(async () => {
+    const row = await lockLine(id);
+    if (!owns(row, by)) throw new Error("You can close only pending cash you recorded.");
+    if (row.closed_on) throw new Error("This pending cash is already closed.");
+    const line = lineAsOf(row, await usesOf(row.pending_id), "9999-12-31");
+    if (line.left <= 0) throw new Error("Nothing of this pending cash is left to close: it is all encoded.");
+    await currentDb().update(lines).set({ closed_amount: line.left, close_kind: kind, close_reason: reason.slice(0, 300), closed_on: today, closed_by_name: by.name }).where(eq(lines.pending_id, row.pending_id));
+    return { id: row.pending_id, closed: line.left };
+  });
+}
+
+const kindFits = (lineKind: string, batch: "Collections" | "New Sales") => lineKind === "Both" || lineKind === batch;
+
+/** The clerk's lines of a MAS for a branch with cash still pending now, oldest first, for a batch's save bar. */
+export async function openPendingFor(employeeId: string, branch: string, masEmployeeId: string, batch: "Collections" | "New Sales") {
+  if (!text(masEmployeeId) || !text(branch)) return [];
+  return (await pendingLines(employeeId, "9999-12-31", branch)).filter((line) => line.masEmployeeId === text(masEmployeeId) && line.left > 0 && kindFits(line.kind, batch) && !line.closedOn);
+}
+
+/** How much of each line to take, oldest first, up to `total` (what the save bar fills in). */
+export function fillOldestFirst(open: Array<{ id: string; left: number }>, total: number) {
+  let rest = toCents(Math.max(0, total));
+  return open.map((line) => { const take = Math.min(rest, toCents(line.left)); rest -= take; return { id: line.id, amount: take / 100 }; }).filter((item) => item.amount > 0);
+}
+
+/** The total pending cash a save asks to take (checked line by line when it is applied). */
+export const pendingCashAsked = (applied: unknown) => round((Array.isArray(applied) ? applied : []).reduce((total: number, item) => {
+  const amount = Number((item as { amount?: unknown })?.amount);
+  return total + (Number.isFinite(amount) && amount > 0 ? amount : 0);
+}, 0));
+
+/**
+ * Inside a Cash batch's save: links the pending cash the clerk said is in the batch. Each line must be the clerk's, for
+ * the batch's branch and MAS and kind, with that much still pending; together no more than the batch's total
+ * remittance. Locks the lines, so two saves cannot take the same cash. Returns the total taken and a note.
+ */
+export async function applyPendingCash(input: { employeeId: string; branch: string; masEmployeeId: string; batch: "Collections" | "New Sales"; entryIds: string[]; applied: unknown; batchTotal: number; today?: string }) {
+  const wanted = (Array.isArray(input.applied) ? input.applied : [])
+    .map((item) => ({ id: text((item as { id?: unknown })?.id), amount: round(Number((item as { amount?: unknown })?.amount)) }))
+    .filter((item) => item.id && Number.isFinite(item.amount) && item.amount > 0);
+  if (!wanted.length) return { total: 0, note: "" };
+  if (new Set(wanted.map((item) => item.id)).size !== wanted.length) throw new Error("The same pending cash is listed twice.");
+  const total = round(wanted.reduce((sum, item) => sum + item.amount, 0));
+  if (toCents(total) > toCents(input.batchTotal)) throw new Error(`The pending cash taken (₱${total.toFixed(2)}) is more than the batch's total remittance (₱${input.batchTotal.toFixed(2)}).`);
+  const today = input.today ?? manilaNow().date, parts: string[] = [];
+  for (const item of wanted) {
+    const row = await lockLine(item.id);
+    if (row.employee_id !== input.employeeId) throw new Error(`Pending cash ${row.pending_id} was recorded by another clerk.`);
+    if (branchKey(row.branch) !== branchKey(input.branch)) throw new Error(`Pending cash ${row.pending_id} is for ${row.branch}, not ${input.branch}.`);
+    if (text(row.mas_employee_id) !== text(input.masEmployeeId)) throw new Error(`Pending cash ${row.pending_id} is ${row.mas_name}'s, not this batch's MAS.`);
+    if (!kindFits(row.entry_kind, input.batch)) throw new Error(`Pending cash ${row.pending_id} is for ${row.entry_kind}, not ${input.batch}.`);
+    if (row.closed_on) throw new Error(`Pending cash ${row.pending_id} is closed.`);
+    const line = lineAsOf(row, await usesOf(row.pending_id), "9999-12-31");
+    if (toCents(item.amount) > toCents(line.left)) throw new Error(`Only ₱${line.left.toFixed(2)} of pending cash ${row.pending_id} is still pending.`);
+    await currentDb().insert(uses).values({ use_id: createReadableId("PNU"), pending_id: row.pending_id, entry_kind: input.batch, entry_ids: input.entryIds, amount: item.amount, applied_on: today, ...encodedBy() });
+    parts.push(`₱${item.amount.toFixed(2)} of ${row.pending_id} (${row.received_on})`);
+  }
+  return { total, note: `Pending cash ${parts.join(", ")}` };
+}
+
+/** Entries deleted (Administrator delete, Member Corrections): the pending cash they took is pending again. */
+export async function releasePendingUses(entryIds: string[]) {
+  if (!entryIds.length) return;
+  await currentDb().execute(sql`delete from pending_cash_uses where entry_ids ?| array[${sql.join(entryIds.map((id) => sql`${id}`), sql`, `)}]::text[]`);
+}

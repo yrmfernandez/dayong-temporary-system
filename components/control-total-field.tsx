@@ -24,13 +24,15 @@ const TONE = { problem: "text-red-700", match: "text-emerald-700", variance: "te
  * `penalty` and `rows`. When the short is exactly the Fidelity, `onFidelityChange` offers Remove Fidelity.
  */
 type CauseProps = { fidelity?: number; penalty?: number; rows?: VarianceRow[]; onFidelityChange?: (value: string) => void };
-export function ControlTotalField({ id, title, value, onChange, note, onNoteChange, totalRemittance, cash = false, counts = {}, onCountsChange, fidelity, penalty, rows, onFidelityChange }: {
+export function ControlTotalField({ id, title, value, onChange, note, onNoteChange, totalRemittance, cash = false, counts = {}, onCountsChange, fidelity, penalty, rows, onFidelityChange, allowZero = false }: {
   id: string; title: string; value: string; onChange: (value: string) => void;
   note: string; onNoteChange: (value: string) => void; totalRemittance: number | null; cash?: boolean;
   counts?: CashCounts; onCountsChange?: (counts: CashCounts) => void;
+  /** Part of the batch is pending cash already held (components/pending-cash-box.tsx): nothing new counted may match. */
+  allowZero?: boolean;
 } & CauseProps) {
   const causeProps = { fidelity, penalty, rows, onFidelityChange };
-  if (cash) return <CashCountField id={id} counts={counts} onCountsChange={onCountsChange ?? (() => undefined)} note={note} onNoteChange={onNoteChange} expected={totalRemittance} {...causeProps} />;
+  if (cash) return <CashCountField id={id} counts={counts} onCountsChange={onCountsChange ?? (() => undefined)} note={note} onNoteChange={onNoteChange} expected={totalRemittance} allowZero={allowZero} {...causeProps} />;
   const status = value === "" ? null : controlTotalStatus(value, totalRemittance, cash);
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -55,13 +57,13 @@ const COINS = DENOMINATIONS.filter((denomination) => denomination < 20);
  * expected cash, short / over) and the counter opens above it on Count cash: bills and coins in two even columns, every
  * subtotal always shown so nothing jumps while typing, whole pieces only (digits).
  */
-function CashCountField({ id, counts, onCountsChange, note, onNoteChange, expected, ...causeProps }: {
+function CashCountField({ id, counts, onCountsChange, note, onNoteChange, expected, allowZero = false, ...causeProps }: {
   id: string; counts: CashCounts; onCountsChange: (counts: CashCounts) => void;
-  note: string; onNoteChange: (value: string) => void; expected: number | null;
+  note: string; onNoteChange: (value: string) => void; expected: number | null; allowZero?: boolean;
 } & CauseProps) {
   const [open, setOpen] = useState(false);
   const total = cashCountTotal(counts);
-  const status = total ? controlTotalStatus(total, expected, true) : null;
+  const status = total || allowZero ? controlTotalStatus(total, expected, true, allowZero) : null;
   const short = status?.tone === "variance" ? varianceLabel(status.difference) : status?.tone === "match" ? "Matches" : "";
   return (
     <div className="w-full space-y-2 lg:w-auto">

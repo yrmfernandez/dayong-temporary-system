@@ -37,6 +37,7 @@ import { manilaNow } from "@/lib/remittance-deadline";
 import { useDeclaredNonWorkingDays } from "@/lib/use-work-calendar";
 import { BACKDATE_REASON_MIN, cashCountsProblem, cashCountTotal, cleanCashCounts, controlTotalDifference, controlTotalProblem, expectedCash, lateCheckDay, type CashCounts, needsBackdateReason, PAYMENT_REFERENCE_MAX, paymentReferenceProblem, varianceLabel } from "@/lib/entry-controls";
 import { ControlTotalField } from "@/components/control-total-field";
+import { PendingCashBox, usePendingCash } from "@/components/pending-cash-box";
 import { HandoverSaveBar, MarkRemittedDialog, useHandover, type HandoverTarget } from "@/components/mark-remitted-dialog";
 import { handoverCountOn } from "@/lib/handover-rules";
 import { blockingDateProblem, dateWarnings } from "@/lib/date-checks";
@@ -654,7 +655,12 @@ export default function CollectionsPage() {
   // The cash due is the company remittance plus Fidelity; a penalty is tracked separately.
   const totalDue = totalRemittance === null ? null : Math.round((totalRemittance + fidelityAmount) * 100) / 100;
   // Cash batch (owner, November 27, 2026): the clerk types the cash counted, compared with total remittance + penalty.
-  const cashDue = expectedCash(totalDue, penaltyAmount);
+  // Pending cash of this MAS the clerk already holds (owner, December 2, 2026; lib/pending-cash.ts): not counted again.
+  const accountableId = (cleared?.employeeName === mas ? cleared.employeeId : "") || (masStaff.find((staff) => staff.fullName === mas)?.employeeId ?? "");
+  const pending = usePendingCash({ enabled: isCashPayment && !dto && !handover && !returnedEdit, branch, masEmployeeId: accountableId, kind: "Collections", batchTotal: totalDue });
+  const cashDueAll = expectedCash(totalDue, penaltyAmount);
+  const cashDue = cashDueAll === null ? null : Math.round((cashDueAll - pending.total) * 100) / 100;
+  const allowZeroCount = pending.total > 0;
   // Each collection's amount, net and months paid, so a short or over names its likely cause (components/control-total-field.tsx).
   const causeRows = collections.map((entry, index) => ({ label: `Collection ${index + 1}`, collected: Number(entry.amountCollected) || 0, net: "remittance" in quotes[index] ? quotes[index].remittance : 0, months: Math.max(1, getMonthDifference(entry.monthFrom, entry.monthTo)) }));
   const countedText = cashCountTotal(cashCounts) ? String(cashCountTotal(cashCounts)) : "";
@@ -1034,7 +1040,7 @@ export default function CollectionsPage() {
       document.getElementById("payment-reference")?.focus();
       return;
     }
-    const controlProblem = !handover && ((isCashPayment && cashCountsProblem(cashCounts)) || controlTotalProblem(enteredTotal, isCashPayment ? cashDue : totalDue, isCashPayment));
+    const controlProblem = !handover && ((isCashPayment && pending.problem) || (isCashPayment && cashCountsProblem(cashCounts)) || controlTotalProblem(enteredTotal, isCashPayment ? cashDue : totalDue, isCashPayment, isCashPayment && allowZeroCount));
     if (controlProblem) {
       setSaveMessage(controlProblem);
       return;
@@ -1050,7 +1056,7 @@ export default function CollectionsPage() {
         body: JSON.stringify({
           branch,
           mas,
-          accountableEmployeeId: (cleared?.employeeName === mas ? cleared.employeeId : "") || (masStaff.find((staff) => staff.fullName === mas)?.employeeId ?? ""),
+          accountableEmployeeId: accountableId,
           dateRemitted,
           dateRemittedReason: dateRemittedChanged ? dateRemittedReason.trim() : "",
           // The handover picked in From Clearing: its time decides the incentive (lib/clearing.ts).
@@ -1068,7 +1074,7 @@ export default function CollectionsPage() {
           paymentReference: selectedPaymentMethod && !selectedPaymentMethod.isCash ? paymentReference.trim() : "",
           // Saved first; the approved remittance is created below once the receipt photo is attached.
           autoApproveRemittance: false,
-          ...(isCashPayment ? { cashCounted: cashCountTotal(cashCounts), cashCount: cleanCashCounts(cashCounts) } : { controlTotal: Number(controlTotal) }),
+          ...(isCashPayment ? { cashCounted: cashCountTotal(cashCounts), cashCount: cleanCashCounts(cashCounts), pendingCash: pending.applied } : { controlTotal: Number(controlTotal) }),
           controlTotalNote: controlTotalNote.trim(),
           penalty: penaltyAmount,
           penaltyNote: penaltyAmount > 0 ? penaltyNote.trim() : "",
@@ -2112,7 +2118,7 @@ export default function CollectionsPage() {
               {returnedEdit && <p className="text-xs text-muted-foreground">The batch keeps its receipt photos. Add one here only for collections you added or a receipt that changed; a new photo sends the batch back for approval.</p>}
               <ReceiptPhotosPicker photos={receiptPhotos} onChange={setReceiptPhotos} kind="collection" optional={isCashPayment || (Boolean(returnedEdit) && collections.every((entry) => entry.savedId))} />
 
-              {showPreview && <div className="rounded-xl border border-primary/30 bg-primary/5 p-4"><p className="font-semibold">Review batch before saving</p><div className="mt-3 space-y-2">{collections.map((entry, index) => { const member = members.find((item) => item.id === entry.memberId); const program = programs.find((item) => item.id === entry.programId); const quote = quoteEntry(entry); return <div key={entry.id} className="rounded-lg border bg-background p-3 text-sm"><strong>Collection {index + 1}: {member ? getMemberFullName(member) : "No member"}</strong><p>{program?.name || "No program"} · {formatCurrency(Number(entry.amountCollected) || 0)}</p><p>{entry.monthFrom || "—"} to {entry.monthTo || "—"} · NOP {entry.nopFrom ?? "—"}–{entry.nopTo ?? "—"}</p><p>OR {entry.orNumber || "—"} · Calculated remittance {"remittance" in quote ? formatCurrency(quote.remittance) : "Pending"}</p></div>; })}</div><p className="mt-3 font-medium">Total amount collected: {formatCurrency(totalCollected)} · Total remittance: {totalDue === null ? "Pending" : formatCurrency(totalDue)}{penaltyAmount > 0 ? ` (incl. ${formatCurrency(penaltyAmount)} penalty: ${penaltyNote.trim() || "no note yet"})` : ""}</p>{(() => { const turnover = controlTotalDifference(enteredTotal, isCashPayment ? cashDue : totalDue, isCashPayment); return turnover ? <p className="font-semibold text-amber-700">{isCashPayment ? "Cash counted" : "Turnover sheet"} {varianceLabel(turnover).toLowerCase()}: this batch saves and its slip goes to Discrepancy.</p> : null; })()}</div>}
+              {showPreview && <div className="rounded-xl border border-primary/30 bg-primary/5 p-4"><p className="font-semibold">Review batch before saving</p><div className="mt-3 space-y-2">{collections.map((entry, index) => { const member = members.find((item) => item.id === entry.memberId); const program = programs.find((item) => item.id === entry.programId); const quote = quoteEntry(entry); return <div key={entry.id} className="rounded-lg border bg-background p-3 text-sm"><strong>Collection {index + 1}: {member ? getMemberFullName(member) : "No member"}</strong><p>{program?.name || "No program"} · {formatCurrency(Number(entry.amountCollected) || 0)}</p><p>{entry.monthFrom || "—"} to {entry.monthTo || "—"} · NOP {entry.nopFrom ?? "—"}–{entry.nopTo ?? "—"}</p><p>OR {entry.orNumber || "—"} · Calculated remittance {"remittance" in quote ? formatCurrency(quote.remittance) : "Pending"}</p></div>; })}</div><p className="mt-3 font-medium">Total amount collected: {formatCurrency(totalCollected)} · Total remittance: {totalDue === null ? "Pending" : formatCurrency(totalDue)}{penaltyAmount > 0 ? ` (incl. ${formatCurrency(penaltyAmount)} penalty: ${penaltyNote.trim() || "no note yet"})` : ""}</p>{(() => { const turnover = controlTotalDifference(enteredTotal, isCashPayment ? cashDue : totalDue, isCashPayment, isCashPayment && allowZeroCount); return turnover ? <p className="font-semibold text-amber-700">{isCashPayment ? "Cash counted" : "Turnover sheet"} {varianceLabel(turnover).toLowerCase()}: this batch saves and its slip goes to Discrepancy.</p> : null; })()}</div>}
             </CardContent>
 
             {/* SAVE BAR (October 9, 2026): stays at the bottom of the entries panel with the totals, the control total and
@@ -2125,7 +2131,8 @@ export default function CollectionsPage() {
                 <span className="text-muted-foreground">{collections.length} {collections.length === 1 ? "entry" : "entries"}</span>
               </div>
               {!returnedEdit && handover && <HandoverSaveBar handover={handover} />}
-              {!returnedEdit && !handover && <ControlTotalField id="control-total" title="The net total the MAS wrote on the turnover sheet: amount collected less incentives, plus Fidelity. Not the total collections, and not copied from the summary." value={controlTotal} onChange={setControlTotal} note={controlTotalNote} onNoteChange={setControlTotalNote} totalRemittance={isCashPayment ? cashDue : totalDue} cash={isCashPayment} counts={cashCounts} onCountsChange={setCashCounts}
+              {!returnedEdit && !handover && isCashPayment && <PendingCashBox pending={pending} mas={mas} />}
+              {!returnedEdit && !handover && <ControlTotalField id="control-total" allowZero={isCashPayment && allowZeroCount} title="The net total the MAS wrote on the turnover sheet: amount collected less incentives, plus Fidelity. Not the total collections, and not copied from the summary." value={controlTotal} onChange={setControlTotal} note={controlTotalNote} onNoteChange={setControlTotalNote} totalRemittance={isCashPayment ? cashDue : totalDue} cash={isCashPayment} counts={cashCounts} onCountsChange={setCashCounts}
                 fidelity={fidelityAmount} penalty={penaltyAmount} onFidelityChange={setFidelity} rows={causeRows} />}
               {saveMessage && <div className="rounded-lg border bg-muted/40 px-3 py-1.5 text-xs sm:text-sm">{saveMessage}</div>}
               <div className="flex gap-2">

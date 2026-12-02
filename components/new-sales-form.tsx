@@ -39,6 +39,7 @@ import { useDeclaredNonWorkingDays } from "@/lib/use-work-calendar";
 import { AlreadySavedNote } from "@/components/already-saved-note";
 import type { AlreadySaved } from "@/lib/submission-already-saved";
 import { ControlTotalField } from "@/components/control-total-field";
+import { PendingCashBox, usePendingCash } from "@/components/pending-cash-box";
 import { HandoverSaveBar, MarkRemittedDialog, useHandover, type HandoverTarget } from "@/components/mark-remitted-dialog";
 import { handoverCountOn } from "@/lib/handover-rules";
 import { EntryFigures } from "@/components/entry-figures";
@@ -461,7 +462,11 @@ export function NewSalesForm({ mode = "clerk" }: { mode?: "clerk" | "mas" }) {
   // The net total checked against the turnover sheet: company remittance plus Fidelity (the summary's Total remittance).
   const saleTotalDue = totalSaleRemittance === null ? null : Math.round((totalSaleRemittance + fidelityAmount) * 100) / 100;
   // Cash batch (owner, November 27, 2026): the clerk types the cash counted, compared with total remittance + penalty.
-  const cashDue = expectedCash(saleTotalDue, penaltyAmount);
+  // Pending cash of this MAS the clerk already holds (owner, December 2, 2026; lib/pending-cash.ts): not counted again.
+  const pending = usePendingCash({ enabled: allCash && !masMode && !handover && !returnedEdit, branch, masEmployeeId: masStaff.find((staff) => staff.fullName === mas)?.employeeId ?? "", kind: "New Sales", batchTotal: saleTotalDue });
+  const cashDueAll = expectedCash(saleTotalDue, penaltyAmount);
+  const cashDue = cashDueAll === null ? null : Math.round((cashDueAll - pending.total) * 100) / 100;
+  const allowZeroCount = allCash && pending.total > 0;
   const checkedTotal = allCash ? cashDue : saleTotalDue;
   // Each sale's amount paid and net, so a short or over names its likely cause (components/control-total-field.tsx).
   const causeRows = sales.map((sale, index) => ({ label: `Sale #${index + 1}`, collected: amountPaidOf(sale), net: saleQuotes[index]?.remittance ?? 0, months: 1 }));
@@ -1467,7 +1472,7 @@ Is this cash part of that handover?`) ? "same"
 
     // The turnover total belongs to the first save: a Returned batch is not compared with it again.
     if (!returnedEdit && handover?.closed) { setSaveMessage("This handover was already counted and closed. For more money, mark it remitted as a new handover."); return; }
-    const controlProblem = returnedEdit || handover ? "" : ((allCash && cashCountsProblem(cashCounts)) || controlTotalProblem(enteredTotal, checkedTotal, allCash));
+    const controlProblem = returnedEdit || handover ? "" : ((allCash && cashCountsProblem(cashCounts)) || controlTotalProblem(enteredTotal, checkedTotal, allCash, allowZeroCount)) || (allCash && pending.problem);
     if (controlProblem) {
       setSaveMessage(controlProblem);
       return;
@@ -1579,7 +1584,7 @@ Is this cash part of that handover?`) ? "same"
             penalty: penaltyAmount,
             penaltyNote: penaltyAmount > 0 ? penaltyNote.trim() : "",
             fidelityAmount,
-            ...(allCash ? { cashCounted: cashCountTotal(cashCounts), cashCount: cleanCashCounts(cashCounts) } : { controlTotal: Number(controlTotal) }),
+            ...(allCash ? { cashCounted: cashCountTotal(cashCounts), cashCount: cleanCashCounts(cashCounts), pendingCash: pending.applied } : { controlTotal: Number(controlTotal) }),
             controlTotalNote: controlTotalNote.trim(),
             paymentReference: allCash ? "" : paymentReference.trim(),
             submissionId: submissionId || undefined,
@@ -1604,7 +1609,7 @@ Is this cash part of that handover?`) ? "same"
       // Attach every receipt photo to the saved sales; the first one sends a bank or e-wallet batch to Pending Approval.
       const photos = receiptPhotos;
       const uploaded = await uploadBatchPhotos((result.savedSales ?? []).map((saved: { saleId: string }) => saved.saleId), photos);
-      const turnover = controlTotalDifference(enteredTotal, checkedTotal, allCash);
+      const turnover = controlTotalDifference(enteredTotal, checkedTotal, allCash, allowZeroCount);
       const savedText = `${sales.length} ${sales.length === 1 ? "new sale" : "new sales"} saved${result.varianceId && turnover ? ` (${allCash ? "cash counted" : "turnover sheet"} ${varianceLabel(turnover).toLowerCase()}, recorded as ${result.varianceId}; its slip goes to Discrepancy)` : ""}`;
       setSaveMessage(uploaded.problem
         ? `${savedText}; ${uploaded.saved} of ${photos.length} receipt photo(s) attached. ${uploaded.problem} Add the rest in My Entries.`
@@ -3268,7 +3273,7 @@ Is this cash part of that handover?`) ? "same"
         </CardContent>
       </Card>}
 
-      {showPreview && <div ref={previewRef} className={`rounded-xl border border-primary/30 bg-primary/5 p-4 ${masMode ? "scroll-mt-14" : ""}`}><p className="font-semibold">{masMode ? "Review before submitting" : "Review before saving"}</p><div className="mt-3 grid gap-3 md:grid-cols-2">{sales.map((sale, index) => { const program = programOf(sale); return <div key={sale.id} className="rounded-lg border bg-background p-3 text-sm"><strong>Sale {index + 1}: {[sale.member.name.firstName, sale.member.name.surname].filter(Boolean).join(" ") || "Unnamed member"}</strong><p>{program?.name || "No program"} · {new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(amountPaidOf(sale))}{cashOnSpotOn(sale) ? " · Cash on spot (paid in full)" : ""}</p><p>MAS incentive {new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(saleQuotes[index]?.incentive ?? 0)} · remit {new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(saleQuotes[index]?.remittance ?? 0)}</p><p>APP {sale.applicationNumber || "—"} · DOI {showDate(sale.orDate) || "—"}{sale.doiTime ? ` ${sale.doiTime}` : ""}</p><p>Registration {sale.program.withRegistrationFee ? new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(sale.program.registrationAmount) : "None"}</p>{sale.program.programTerms && <p className="mt-1 text-muted-foreground">Notes: {sale.program.programTerms}</p>}{Boolean(sale.member.id && memberStandings[sale.member.id]?.programs.length) && <p className="mt-1 flex items-center gap-1 font-medium text-amber-700"><TriangleAlert className="size-3.5" />Existing member has {memberStandings[sale.member.id].programs.map((program) => `${program.programName} ${program.standing.toLowerCase()}`).join(", ")}.</p>}</div>; })}</div><p className="mt-3 font-medium">Total amount collected: {formatPeso(totalPaid)}{!masMode && saleTotalDue !== null ? ` · Total remittance: ${formatPeso(saleTotalDue)}` : ""}</p>{!masMode && (() => { const turnover = controlTotalDifference(enteredTotal, checkedTotal, allCash); return turnover ? <p className="font-semibold text-amber-700">{allCash ? "Cash counted" : "Turnover sheet"} {varianceLabel(turnover).toLowerCase()}: this batch saves and its slip goes to Discrepancy.</p> : null; })()}</div>}
+      {showPreview && <div ref={previewRef} className={`rounded-xl border border-primary/30 bg-primary/5 p-4 ${masMode ? "scroll-mt-14" : ""}`}><p className="font-semibold">{masMode ? "Review before submitting" : "Review before saving"}</p><div className="mt-3 grid gap-3 md:grid-cols-2">{sales.map((sale, index) => { const program = programOf(sale); return <div key={sale.id} className="rounded-lg border bg-background p-3 text-sm"><strong>Sale {index + 1}: {[sale.member.name.firstName, sale.member.name.surname].filter(Boolean).join(" ") || "Unnamed member"}</strong><p>{program?.name || "No program"} · {new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(amountPaidOf(sale))}{cashOnSpotOn(sale) ? " · Cash on spot (paid in full)" : ""}</p><p>MAS incentive {new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(saleQuotes[index]?.incentive ?? 0)} · remit {new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(saleQuotes[index]?.remittance ?? 0)}</p><p>APP {sale.applicationNumber || "—"} · DOI {showDate(sale.orDate) || "—"}{sale.doiTime ? ` ${sale.doiTime}` : ""}</p><p>Registration {sale.program.withRegistrationFee ? new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(sale.program.registrationAmount) : "None"}</p>{sale.program.programTerms && <p className="mt-1 text-muted-foreground">Notes: {sale.program.programTerms}</p>}{Boolean(sale.member.id && memberStandings[sale.member.id]?.programs.length) && <p className="mt-1 flex items-center gap-1 font-medium text-amber-700"><TriangleAlert className="size-3.5" />Existing member has {memberStandings[sale.member.id].programs.map((program) => `${program.programName} ${program.standing.toLowerCase()}`).join(", ")}.</p>}</div>; })}</div><p className="mt-3 font-medium">Total amount collected: {formatPeso(totalPaid)}{!masMode && saleTotalDue !== null ? ` · Total remittance: ${formatPeso(saleTotalDue)}` : ""}</p>{!masMode && (() => { const turnover = controlTotalDifference(enteredTotal, checkedTotal, allCash, allowZeroCount); return turnover ? <p className="font-semibold text-amber-700">{allCash ? "Cash counted" : "Turnover sheet"} {varianceLabel(turnover).toLowerCase()}: this batch saves and its slip goes to Discrepancy.</p> : null; })()}</div>}
 
       {/* RECEIPT PHOTOS: at least one required, as many as needed (owner, October 14, 2026); not for a MAS submit. */}
       {returnedEdit && <p className="text-xs text-muted-foreground">The batch keeps its receipt photos. Add one only for a receipt that changed; a new photo sends the batch back for approval.</p>}
@@ -3294,8 +3299,9 @@ Is this cash part of that handover?`) ? "same"
           </div>
           {/* Its own line under the totals and buttons, so the totals keep their width (owner, December 1, 2026). */}
           {!masMode && !returnedEdit && handover && <HandoverSaveBar handover={handover} className="lg:order-last lg:basis-full" />}
+          {!masMode && !returnedEdit && !handover && allCash && <PendingCashBox pending={pending} mas={mas} />}
           {!masMode && !returnedEdit && !handover && (
-            <ControlTotalField id="sales-control-total" title="The net total the MAS wrote on the turnover sheet: amount paid less MAS incentives, plus Fidelity. Not the total collections, and not copied from the summary." value={controlTotal} onChange={setControlTotal} note={controlTotalNote} onNoteChange={setControlTotalNote} totalRemittance={checkedTotal} cash={allCash} counts={cashCounts} onCountsChange={setCashCounts}
+            <ControlTotalField id="sales-control-total" allowZero={allowZeroCount} title="The net total the MAS wrote on the turnover sheet: amount paid less MAS incentives, plus Fidelity. Not the total collections, and not copied from the summary." value={controlTotal} onChange={setControlTotal} note={controlTotalNote} onNoteChange={setControlTotalNote} totalRemittance={checkedTotal} cash={allCash} counts={cashCounts} onCountsChange={setCashCounts}
               fidelity={fidelityAmount} penalty={penaltyAmount} onFidelityChange={setFidelity} rows={causeRows} />
           )}
           <div className="flex gap-2">

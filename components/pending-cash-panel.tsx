@@ -1,0 +1,101 @@
+"use client";
+
+import { useState } from "react";
+
+import { promptDialog } from "@/components/app-dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import type { ClerkReport } from "@/lib/clerk-report";
+import { formatDate as showDate } from "@/lib/date-format";
+
+type Line = ClerkReport["pending"][number];
+const KINDS = ["Collections", "New Sales", "Both"] as const;
+const CLOSE_KINDS = ["Returned to the MAS", "Typed wrong", "Encoded elsewhere"] as const;
+const peso = (value: number) => value.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const field = "h-8 w-full rounded-md border bg-background px-2 text-sm";
+const TONE: Record<Line["status"], string> = {
+  "Not encoded": "bg-amber-100 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200",
+  "Partly encoded": "bg-violet-100 text-violet-900 dark:bg-violet-950/50 dark:text-violet-200",
+  Encoded: "bg-emerald-100 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200",
+  Closed: "bg-rose-100 text-rose-900 dark:bg-rose-950/50 dark:text-rose-200",
+};
+
+export function PendingStatus({ line }: { line: Line }) {
+  return <span className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${TONE[line.status]}`}>{line.status}</span>;
+}
+
+/**
+ * Pending cash per MAS on the report's Notes tab (owner, December 2, 2026, approved mockup; lib/pending-cash.ts): record
+ * the cash a MAS handed over that is encoded on a later day, and follow it: Edit or Void while nothing of it is encoded,
+ * Close the rest that will not be encoded. The batch that encodes it takes it in its save bar (components/pending-cash-box.tsx).
+ */
+export function PendingCashPanel({ report, masChoices, act, saving }: { report: ClerkReport; masChoices: Array<{ id: string; name: string }>; act: (body: Record<string, unknown>) => Promise<boolean>; saving: boolean }) {
+  const single = report.from === report.to;
+  const blank = { masEmployeeId: "", amount: "", kind: "Collections" as string, note: "", date: single ? report.from : report.to };
+  const [form, setForm] = useState(blank);
+  const [editing, setEditing] = useState<Line | null>(null);
+  const [closing, setClosing] = useState<{ id: string; kind: string; reason: string } | null>(null);
+  const open = report.pending.filter((line) => line.left > 0);
+  async function save() {
+    const body = { ...form, amount: Number(form.amount) };
+    if (editing) { if (await act({ action: "edit-pending", id: editing.id, ...body })) { setEditing(null); setForm(blank); } return; }
+    if (await act({ action: "add-pending", ...body })) setForm({ ...blank, kind: form.kind });
+  }
+  return (
+    <div className="space-y-3 rounded-lg border p-3">
+      <div>
+        <p className="font-semibold">Pending cash, to be encoded (per MAS)</p>
+        <p className="text-xs text-muted-foreground">Cash a MAS handed you that you will encode on another day. Only cash you hold and have not encoded, not your whole cash on hand. It counts in your cash on hand until encoded; the batch that encodes it takes it in the save bar.</p>
+      </div>
+      <form className="grid gap-2 sm:grid-cols-4" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <label className="text-xs text-muted-foreground">MAS *<select className={`${field} mt-1`} value={form.masEmployeeId} onChange={(event) => setForm({ ...form, masEmployeeId: event.target.value })}>
+          <option value="">Choose the MAS</option>{masChoices.map((mas) => <option key={mas.id} value={mas.id}>{mas.name}</option>)}</select></label>
+        <label className="text-xs text-muted-foreground">Amount received *<Input className="mt-1 h-8" type="number" min="0" step="0.01" placeholder="0.00" value={form.amount} onChange={(event) => setForm({ ...form, amount: event.target.value })} /></label>
+        <label className="text-xs text-muted-foreground">For<select className={`${field} mt-1`} value={form.kind} onChange={(event) => setForm({ ...form, kind: event.target.value })}>{KINDS.map((kind) => <option key={kind}>{kind}</option>)}</select></label>
+        {single || editing
+          ? <label className="text-xs text-muted-foreground">Note<Input className="mt-1 h-8" maxLength={300} value={form.note} placeholder="e.g. OR 12601–12610" onChange={(event) => setForm({ ...form, note: event.target.value })} /></label>
+          : <label className="text-xs text-muted-foreground">Day received<Input className="mt-1 h-8" type="date" min={report.from} max={report.to} value={form.date} onChange={(event) => setForm({ ...form, date: event.target.value })} /></label>}
+        {!single && !editing && <label className="text-xs text-muted-foreground sm:col-span-4">Note<Input className="mt-1 h-8" maxLength={300} value={form.note} placeholder="e.g. OR 12601–12610" onChange={(event) => setForm({ ...form, note: event.target.value })} /></label>}
+        <div className="flex gap-2 sm:col-span-4">
+          <Button type="submit" size="sm" disabled={saving || !form.masEmployeeId || !(Number(form.amount) > 0)}>{editing ? "Save changes" : "Save pending cash"}</Button>
+          {editing && <Button type="button" size="sm" variant="outline" onClick={() => { setEditing(null); setForm(blank); }}>Cancel</Button>}
+        </div>
+      </form>
+      {report.pending.length > 0 && <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead><tr className="border-b text-left text-muted-foreground"><th className="p-1">Received</th><th className="p-1">MAS</th><th className="p-1">For</th><th className="p-1 text-right">Amount</th><th className="p-1 text-right">Encoded</th><th className="p-1 text-right">Still pending</th><th className="p-1">Status</th><th className="p-1" /></tr></thead>
+          <tbody>
+            {report.pending.map((line) => {
+              const untouched = line.encoded === 0 && line.closed === 0;
+              return (
+                <tr key={line.id} className="border-b align-top">
+                  <td className="p-1">{showDate(line.receivedOn)}</td>
+                  <td className="p-1">{line.masName}{line.note && <span className="block text-muted-foreground">{line.note}</span>}{line.closeKind && <span className="block text-muted-foreground">Closed {showDate(line.closedOn)}: {line.closeKind}, {line.closeReason}</span>}</td>
+                  <td className="p-1">{line.kind}</td>
+                  <td className="p-1 text-right tabular-nums">{peso(line.amount)}</td>
+                  <td className="p-1 text-right tabular-nums" title={line.uses.map((use) => `${showDate(use.appliedOn)} ${use.entryKind} ₱${peso(use.amount)} (${use.entryIds.length} entr${use.entryIds.length === 1 ? "y" : "ies"})`).join("\n")}>{peso(line.encoded)}</td>
+                  <td className="p-1 text-right font-semibold tabular-nums">{peso(line.left)}</td>
+                  <td className="p-1"><PendingStatus line={line} /></td>
+                  <td className="p-1">
+                    <span className="flex flex-wrap gap-2">
+                      {untouched && <button type="button" className="text-primary underline" onClick={() => { setEditing(line); setForm({ masEmployeeId: line.masEmployeeId, amount: String(line.amount), kind: line.kind, note: line.note, date: line.receivedOn }); }}>Edit</button>}
+                      {untouched && <button type="button" className="text-red-700 underline" onClick={async () => { const reason = await promptDialog("Why is this pending cash being voided?", { required: true }); if (reason) void act({ action: "void-pending", id: line.id, reason }); }}>Void</button>}
+                      {line.left > 0 && !line.closeKind && <button type="button" className="text-red-700 underline" onClick={() => setClosing({ id: line.id, kind: CLOSE_KINDS[0], reason: "" })}>Close the rest</button>}
+                    </span>
+                    {closing?.id === line.id && <form className="mt-1 grid min-w-56 gap-1" onSubmit={async (event) => { event.preventDefault(); if (await act({ action: "close-pending", id: line.id, closeKind: closing.kind, reason: closing.reason })) setClosing(null); }}>
+                      <select className={field} value={closing.kind} onChange={(event) => setClosing({ ...closing, kind: event.target.value })}>{CLOSE_KINDS.map((kind) => <option key={kind}>{kind}</option>)}</select>
+                      <Input className="h-8" placeholder="Reason *" value={closing.reason} onChange={(event) => setClosing({ ...closing, reason: event.target.value })} />
+                      <span className="flex gap-1"><Button type="submit" size="sm" disabled={saving || closing.reason.trim().length < 3}>Close ₱{peso(line.left)}</Button><Button type="button" size="sm" variant="outline" onClick={() => setClosing(null)}>Cancel</Button></span>
+                      <span className="text-muted-foreground">It leaves today&apos;s cash on hand.</span>
+                    </form>}
+                  </td>
+                </tr>
+              );
+            })}
+            <tr><td colSpan={5} className="p-1 text-right font-semibold">Still pending at the end of {single ? "the day" : "the period"}</td><td className="p-1 text-right font-bold tabular-nums">{peso(open.reduce((total, line) => total + line.left, 0))}</td><td colSpan={2} /></tr>
+          </tbody>
+        </table>
+      </div>}
+    </div>
+  );
+}

@@ -54,7 +54,9 @@ export function checkBackdate(date: string, reason: string, label: string, today
  * `totalRemittance` is null while an entry is incomplete (its remittance cannot be calculated yet). A total that does
  * not match is not a problem: see controlTotalDifference.
  */
-export function controlTotalProblem(controlTotal: unknown, totalRemittance: number | null, cash = false) {
+export function controlTotalProblem(controlTotal: unknown, totalRemittance: number | null, cash = false, allowZero = false) {
+  // allowZero: a Cash batch that is all pending cash already held (lib/pending-cash.ts) may count nothing new.
+  if (allowZero && cash && (controlTotal === "" || controlTotal === null || controlTotal === undefined || Number(controlTotal) === 0)) return totalRemittance === null ? "Complete the entries so the expected cash can be calculated." : "";
   const total = Number(controlTotal);
   if (controlTotal === "" || controlTotal === null || controlTotal === undefined || !Number.isFinite(total) || total <= 0) return cash ? "Enter the cash you counted from the MAS for this batch." : "Enter the net total (total remittance) from the MAS's turnover sheet.";
   if (totalRemittance === null) return cash ? "Complete the entries so the expected cash can be calculated." : "Complete the entries so the total remittance can be calculated.";
@@ -181,15 +183,15 @@ export function varianceCauses(difference: number, context: { fidelity?: number;
 export const varianceCausesNote = (causes: VarianceCause[]) => causes.length ? `Likely: ${causes.map((cause) => cause.short).join("; ")}` : "";
 
 /** Control total − total remittance, in pesos: negative is short, positive is over, 0 matches; null when not comparable. */
-export function controlTotalDifference(controlTotal: unknown, totalRemittance: number | null, cash = false) {
-  if (controlTotalProblem(controlTotal, totalRemittance, cash) || totalRemittance === null) return null;
-  return (toCents(Number(controlTotal)) - toCents(totalRemittance)) / 100;
+export function controlTotalDifference(controlTotal: unknown, totalRemittance: number | null, cash = false, allowZero = false) {
+  if (controlTotalProblem(controlTotal, totalRemittance, cash, allowZero) || totalRemittance === null) return null;
+  return (toCents(Number(controlTotal) || 0) - toCents(totalRemittance)) / 100;
 }
 
 /** What the form shows beside the control total: what is missing, a match, or how much it is short or over. */
-export function controlTotalStatus(controlTotal: unknown, totalRemittance: number | null, cash = false) {
-  const difference = controlTotalDifference(controlTotal, totalRemittance, cash);
-  if (difference === null) return { tone: "problem" as const, difference: 0, text: controlTotalProblem(controlTotal, totalRemittance, cash) };
+export function controlTotalStatus(controlTotal: unknown, totalRemittance: number | null, cash = false, allowZero = false) {
+  const difference = controlTotalDifference(controlTotal, totalRemittance, cash, allowZero);
+  if (difference === null) return { tone: "problem" as const, difference: 0, text: controlTotalProblem(controlTotal, totalRemittance, cash, allowZero) };
   if (cash) {
     if (!difference) return { tone: "match" as const, difference, text: "Matches the expected cash." };
     return {

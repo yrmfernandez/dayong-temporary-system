@@ -666,6 +666,55 @@ export const cash_counts = pgTable("cash_counts", {
 ]).enableRLS();
 
 /**
+ * Pending cash, per MAS (owner, December 2, 2026; lib/pending-cash.ts): cash an Entry Clerk received from a MAS and holds
+ * for a branch, to be encoded on a later day. It is in the report's cash on hand until encoded (pending_cash_uses) or
+ * closed with the rest (returned, typed wrong, encoded elsewhere). Status is Open or Voided; how much is encoded is
+ * worked out from the uses.
+ */
+export const pending_cash = pgTable("pending_cash", {
+  ...rowSeq(),
+  pending_id: text().primaryKey(),
+  employee_id: text().notNull(),
+  employee_name: text(),
+  branch: text().notNull(),
+  mas_employee_id: text(),
+  mas_name: text().notNull(),
+  /** Collections, New Sales or Both */
+  entry_kind: text().notNull().default("Collections"),
+  amount: money("amount").notNull(),
+  received_on: day("received_on").notNull(),
+  note: text(),
+  /** Open or Voided */
+  status: text().notNull().default("Open"),
+  void_reason: text(),
+  /** The rest closed without encoding: how much, what happened (Returned to MAS, Typed wrong, Encoded elsewhere), why, on which day. */
+  closed_amount: money("closed_amount"),
+  close_kind: text(),
+  close_reason: text(),
+  closed_on: day("closed_on"),
+  closed_by_name: text(),
+  ...encoder(),
+}, (t) => [
+  index("pending_cash_clerk_idx").on(t.employee_id, t.received_on),
+  index("pending_cash_mas_idx").on(t.mas_employee_id, t.status),
+]).enableRLS();
+
+/** A batch that encoded part or all of a pending cash line: which entries, how much, on the day it was encoded. */
+export const pending_cash_uses = pgTable("pending_cash_uses", {
+  ...rowSeq(),
+  use_id: text().primaryKey(),
+  pending_id: text().notNull(),
+  entry_kind: text().notNull(),
+  entry_ids: jsonb().$type<string[]>().notNull(),
+  amount: money("amount").notNull(),
+  applied_on: day("applied_on").notNull(),
+  ...encoder(),
+}, (t) => [
+  index("pending_cash_uses_pending_idx").on(t.pending_id),
+  index("pending_cash_uses_entries_idx").using("gin", t.entry_ids),
+]).enableRLS();
+
+/**
  * Inventory (owner, November 26, 2026): what each Entry Clerk keeps for a branch (supplies, forms, equipment), listed
  * by the clerk and seen by Administrators and Finance (lib/inventory.ts). A removed item keeps its row with the reason.
  */

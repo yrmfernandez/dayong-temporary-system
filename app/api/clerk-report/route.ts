@@ -10,6 +10,7 @@ import { addDeposit, editDeposit, saveCashBeg, saveReportNotes, voidDeposit } fr
 import { FINANCE_TURNOVER } from "@/lib/cash-turnover";
 import { listCashCounts, recordCashCount } from "@/lib/cash-position";
 import { depositDayProblem } from "@/lib/deposit-day";
+import { addPendingCash, closePendingCash, editPendingCash, voidPendingCash } from "@/lib/pending-cash";
 import { withEncoder } from "@/lib/encoder-context";
 import { createExpense, deleteExpense, editExpense } from "@/lib/finance-data";
 import { getBranches } from "@/lib/google-sheets-data";
@@ -116,6 +117,10 @@ async function lockedBy(body: Record<string, unknown>, employeeId: string) {
   if (action === "edit-deposit" || action === "edit-fidelity") days.push([text(body.date), "daily"]);
   if (["edit-deposit", "void-deposit"].includes(action)) days.push([await clerkItemDay("deposit", id), "daily"]);
   if (["edit-fidelity", "void-fidelity"].includes(action)) days.push([await clerkItemDay("fidelity", id), "daily"]);
+  // Pending cash per MAS (lib/pending-cash.ts): on the day received; closing the rest falls on today.
+  if (action === "add-pending") days.push([text(body.date), "daily"]);
+  if (["edit-pending", "void-pending"].includes(action)) days.push([await clerkItemDay("pending", id), "daily"]);
+  if (action === "close-pending") days.push([manilaNow().date, "daily"]);
   if (action === "save-notes" || action === "save-cash-beg") {
     const kind = asAuditPeriod(body.kind);
     days.push([periodStart(kind, text(body.date)), kind]);
@@ -209,6 +214,29 @@ export const POST = withEncoder(async (request: Request) => {
       case "void-deposit":
         await voidDeposit(String(body.id ?? ""), String(body.reason ?? ""), { employeeId: user.employeeId, isAdmin: await canManageUsers() });
         return Response.json({ success: true, message: "Deposit voided." });
+      // Pending cash per MAS (owner, December 2, 2026; lib/pending-cash.ts).
+      case "add-pending":
+      case "edit-pending": {
+        if (!clerk.branch) throw new Error("Choose the branch of the report.");
+        const mas = employees.find((employee) => employee.id === text(body.masEmployeeId));
+        if (!mas) throw new Error("Choose the MAS whose cash this is.");
+        const input = { ...body, masEmployeeId: mas.id, masName: mas.name };
+        if (body.action === "add-pending") {
+          const dayProblem = depositDayProblem(body);
+          if (dayProblem) throw new Error(dayProblem.replace(/deposit/gi, "pending cash"));
+          const saved = await addPendingCash(input, clerk);
+          return Response.json({ success: true, message: `Pending cash ${saved.id} recorded for ${mas.name}. It is in your cash on hand until encoded.` });
+        }
+        await editPendingCash(text(body.id), input, { employeeId: user.employeeId, isAdmin: await canManageUsers() });
+        return Response.json({ success: true, message: "Pending cash updated." });
+      }
+      case "void-pending":
+        await voidPendingCash(text(body.id), text(body.reason), { employeeId: user.employeeId, isAdmin: await canManageUsers() });
+        return Response.json({ success: true, message: "Pending cash voided." });
+      case "close-pending": {
+        const closed = await closePendingCash(text(body.id), { kind: body.closeKind, reason: body.reason }, { employeeId: user.employeeId, isAdmin: await canManageUsers(), name: clerk.name });
+        return Response.json({ success: true, message: `₱${closed.closed.toFixed(2)} of pending cash ${closed.id} closed; it leaves today's cash on hand.` });
+      }
       case "save-notes": {
         const kind = asAuditPeriod(body.kind);
         await saveReportNotes(user.employeeId, kind, periodStart(kind, String(body.date ?? "")), body, chosen);

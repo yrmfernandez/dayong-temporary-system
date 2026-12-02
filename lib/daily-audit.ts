@@ -359,8 +359,12 @@ export async function reportLockProblem(employeeId: string, date: string, from: 
 }
 
 /** The report day of something the clerk recorded, for the lock: an expense's day recorded, a deposit's date, a Fidelity slip's date. */
-export async function clerkItemDay(kind: "expense" | "deposit" | "fidelity", id: string) {
+export async function clerkItemDay(kind: "expense" | "deposit" | "fidelity" | "pending", id: string) {
   const db = currentDb();
+  if (kind === "pending") {
+    const [row] = await db.select({ date: sql<string>`${schema.pending_cash.received_on}::text` }).from(schema.pending_cash).where(eq(schema.pending_cash.pending_id, id)).limit(1);
+    return text(row?.date);
+  }
   if (kind === "expense") {
     const [row] = await db.select({ at: sql<string>`coalesce(${schema.expenses.encoded_at}, ${schema.expenses.created_at})::text`, date: sql<string>`${schema.expenses.expense_date}::text` }).from(schema.expenses).where(eq(schema.expenses.expense_id, id)).limit(1);
     return row ? manilaDateOf(row.at) || text(row.date) : "";

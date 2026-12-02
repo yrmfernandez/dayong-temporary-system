@@ -19,7 +19,7 @@ try {
   const [migrations] = await sql`select count(*)::int as n from drizzle.__drizzle_migrations`.catch(() => [{ n: 0 }]);
   console.log(`Supabase project: ${project}`);
   // Tables in the public schema: 45, clearings (0016, October 8, 2026) and company_targets (0017, October 10, 2026).
-  const expectedTables = 59; // + deceased_claims and deceased_claim_files (0057, November 26, 2026), + inventory_items (0056, November 26, 2026), + cash_counts (0055, November 24, 2026), + entry_reject_requests (0054, November 20, 2026), + system_updates and system_update_views (0052, November 12, 2026), + collection_drafts (0041, November 4, 2026), + turnover_variances (0032, October 29, 2026), collection_submissions (0036, October 31, 2026), dropout_requests (0037)
+  const expectedTables = 61; // + pending_cash and pending_cash_uses (0064, December 2, 2026), + deceased_claims and deceased_claim_files (0057, November 26, 2026), + inventory_items (0056, November 26, 2026), + cash_counts (0055, November 24, 2026), + entry_reject_requests (0054, November 20, 2026), + system_updates and system_update_views (0052, November 12, 2026), + collection_drafts (0041, November 4, 2026), + turnover_variances (0032, October 29, 2026), collection_submissions (0036, October 31, 2026), dropout_requests (0037)
   // The latest additions, checked by name: Company Targets (0017), non-commissionable periods (0018) and the
   // employee's reply to a Notice to Explain (0019), what a clearing covers (0020), why a Date Remitted was changed (0022), the clerk's typed Cash Beg (0023), the DOI time (0024).
   const [{ targets }] = await sql`select to_regclass('public.company_targets') is not null as targets`;

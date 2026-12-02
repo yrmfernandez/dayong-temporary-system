@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 
 import { getCashBegEdits, getDeposits, getReportNotes, type BankDeposit } from "@/lib/clerk-cash";
+import { pendingLeft, pendingLines, type PendingLine } from "@/lib/pending-cash";
 import { getDb } from "@/lib/db";
 import { periodSpan, type AuditPeriod } from "@/lib/daily-audit";
 import type { ReportSpan } from "@/lib/report-periods";
@@ -160,6 +161,9 @@ export async function cashHeldAtStart(employeeId: string, branch: string, start:
   if (!used.length) return null;
   const to = dayBefore(start), from = used.map((count) => count.date).sort()[0];
   const [cashNames, expenses, deposits] = await Promise.all([cashMethodNames(), loaded?.expenses ?? clerkExpenses(employeeId, to), loaded?.deposits ?? getDeposits(employeeId, to)]);
+  // A count holds the pending cash still not encoded then (lib/pending-cash.ts): it is taken out, as the entries bring it
+  // in when they are encoded (owner, December 2, 2026). Each count's own day: lines as of the day before it.
+  const heldAtCount = new Map(await Promise.all(used.map(async (count) => [count.id, pendingLeft(await pendingLines(employeeId, dayBefore(count.date), count.branch))] as const)));
   const [entries, slips, turnover] = from <= to
     ? await Promise.all([entryCashByDay(employeeId, from, to, cashNames), clerkFidelitySlips(employeeId, from, to), clerkTurnover(employeeId, from, to)])
     : [[], [], null];
@@ -172,9 +176,9 @@ export async function cashHeldAtStart(employeeId: string, branch: string, start:
       + deposits.filter((item) => !item.nonCash && mine(item.branch) && within(item.date)).reduce((acc, item) => acc + item.wholeAmountAdded, 0);
     const cashOut = expenses.filter((item) => mine(item.branch) && within(item.recordedOn)).reduce((acc, item) => acc + item.amount, 0)
       + deposits.filter((item) => !item.nonCash && mine(item.branch) && within(item.date)).reduce((acc, item) => acc + item.amount, 0);
-    return sum + count.amount + cashIn - cashOut;
+    return sum + count.amount - (heldAtCount.get(count.id) ?? 0) + cashIn - cashOut;
   }, 0);
-  return { amount: round(total), counts: used };
+  return { amount: round(total), counts: used, pendingAtCounts: round([...heldAtCount.values()].reduce((sum, value) => sum + value, 0)) };
 }
 
 /**
@@ -233,14 +237,32 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
    */
   const carries = start >= CARRY_START;
   const carried = carries ? await cashHeldAtStart(clerk.employeeId, branch, start, { expenses: expensesAll, deposits: depositsAll }) : null;
+  /*
+   * Pending cash per MAS (owner, December 2, 2026; lib/pending-cash.ts), from CARRY_START: what is still pending at the
+   * end of the report's last day is cash held, so it is cash in; it is not carried (the entries bring it in when encoded).
+   * Listed: lines received in the period, still pending at its end, or encoded or closed in it. A typed amount saved
+   * before (Notes) still counts as well.
+   */
+  const pendingAll: PendingLine[] = carries ? await pendingLines(clerk.employeeId, end, branch) : [];
+  const touchedInPeriod = (line: PendingLine) => inPeriod(line.receivedOn) || line.left > 0 || line.uses.some((use) => inPeriod(use.appliedOn)) || inPeriod(line.closedOn);
+  const pendingList = pendingAll.filter(touchedInPeriod);
+  const pendingCash = round(notes.pendingCash + pendingLeft(pendingAll));
   const cashBeg = carried ? carried.amount : typedCashBeg ? round(typedCashBeg.amount) : 0;
   // From CARRY_START bank and e-wallet payments are money already in the bank, not cash: on their own line, out of Cash In.
   const netOf = (list: DayEntry[]) => round(list.reduce((total, entry) => total + entry.amount - entry.incentive, 0));
   const salesCashNet = netOf(sales.filter((entry) => !nonCashEntry(entry))), collectionCashNet = netOf(collections.filter((entry) => !nonCashEntry(entry)));
-  const nonCashNet = netOf(entries.filter(nonCashEntry));
-  const fidelity = round(newSales.total.fidelity + collection.total.fidelity + fidelityLater);
-  // Penalties are cash the clerk receives with the batch (the turnover control total includes them), so they count in.
-  const penalty = round(newSales.total.penalty + collection.total.penalty);
+  /*
+   * Fidelity and penalty with a bank or e-wallet batch come with the transfer, not as cash (owner, December 2, 2026): out
+   * of the Fidelity Bond and Penalty lines, into Bank / e-wallet receipts. Fidelity handed in later (slips) is cash.
+   */
+  const nonCashEntries = entries.filter(nonCashEntry), cashEntries = entries.filter((entry) => !nonCashEntry(entry));
+  const totalOf = (list: DayEntry[], field: "fidelity" | "penalty") => round(list.reduce((total, entry) => total + entry[field], 0));
+  const fidelityNonCash = totalOf(nonCashEntries, "fidelity"), penaltyNonCash = totalOf(nonCashEntries, "penalty");
+  const nonCashEntriesNet = netOf(nonCashEntries);
+  const nonCashNet = round(nonCashEntriesNet + fidelityNonCash + penaltyNonCash);
+  const fidelity = round(totalOf(cashEntries, "fidelity") + fidelityLater);
+  // Penalties are cash the clerk receives with a cash batch (the turnover control total includes them), so they count in.
+  const penalty = totalOf(cashEntries, "penalty");
   /*
    * Turnover short/over (owner, October 29, 2026): Sales and Collection Net are what the entries need; the MAS handed over
    * the turnover sheet amount, so its difference (− short, + over) is added, and the cash that settled one in this period
@@ -249,7 +271,7 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
   const turnoverShortOver = round(turnover.shortOver), turnoverSettled = round(turnover.settledCash);
   // Remitted whole amount (owner, November 28, 2026): centavos the clerk added to remit whole pesos to Finance are cash in.
   const wholeAmountAdded = round(deposits.filter((item) => !item.nonCash).reduce((total, item) => total + item.wholeAmountAdded, 0));
-  const totalCashIn = round(cashBeg + salesCashNet + collectionCashNet + fidelity + penalty + turnoverShortOver + turnoverSettled + wholeAmountAdded + notes.pendingCash);
+  const totalCashIn = round(cashBeg + salesCashNet + collectionCashNet + fidelity + penalty + turnoverShortOver + turnoverSettled + wholeAmountAdded + pendingCash);
   const expenseTotal = round(expenses.reduce((total, item) => total + item.amount, 0));
   const depositTotal = round(deposits.reduce((total, item) => total + item.amount, 0));
   // Cash Flow records marked non-cash (a bank or e-wallet payment kept for its details) take no cash out.
@@ -296,20 +318,22 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
      * clerk can still edit or void until approved).
      */
     fidelityReceived: [
-      ...entries.filter((entry) => entry.fidelity > 0).map((entry) => ({ id: entry.id, kind: "batch" as const, masName: entry.person, branch: entry.branch, date: entry.encodedAt.slice(0, 10), when: whenLabel(kind, entry.encodedAt.slice(0, 10), weeks), amount: entry.fidelity, status: "With the batch", remarks: entry.kind === "New Sale" ? "New Sales batch" : "Collections batch" })),
+      ...entries.filter((entry) => entry.fidelity > 0).map((entry) => ({ id: entry.id, kind: "batch" as const, masName: entry.person, branch: entry.branch, date: entry.encodedAt.slice(0, 10), when: whenLabel(kind, entry.encodedAt.slice(0, 10), weeks), amount: entry.fidelity, status: nonCashEntry(entry) ? `With the batch (${entry.paymentMethod || "non-cash"}, not cash)` : "With the batch", remarks: entry.kind === "New Sale" ? "New Sales batch" : "Collections batch" })),
       ...fidelitySlips.map((item) => ({ id: item.id, kind: "slip" as const, masName: item.masName, branch: item.branch, date: item.date, when: whenLabel(kind, item.date, weeks), amount: item.amount, status: item.status, remarks: item.remarks || "Handed in after encoding" })),
     ].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id)),
     cash: {
-      cashBeg, cashBegEdit: carried ? null : typedCashBeg, salesNet: salesCashNet, collectionNet: collectionCashNet, fidelity, penalty, turnoverShortOver, turnoverSettled, wholeAmountAdded, pendingCash: notes.pendingCash, totalCashIn,
+      cashBeg, cashBegEdit: carried ? null : typedCashBeg, salesNet: salesCashNet, collectionNet: collectionCashNet, fidelity, penalty, turnoverShortOver, turnoverSettled, wholeAmountAdded, pendingCash, pendingTyped: notes.pendingCash, totalCashIn,
       /** From CARRY_START: Cash Beg is the cash held at the start (carried from these confirmed counts); openingMissing: no count confirmed yet. */
       carries, carriedFrom: carried?.counts.map((count) => ({ id: count.id, branch: count.branch, date: count.date, amount: count.amount })) ?? [], openingMissing: carries && !carried,
       /** Bank and e-wallet payments (not cash), and Cash Flow records marked non-cash: shown, not counted. */
-      nonCashNet, nonCashRecorded,
+      nonCashNet, nonCashRecorded, fidelityNonCash, penaltyNonCash,
       /** Sales and Collection net, cash and bank / e-wallet together (owner, December 2, 2026): what the entries brought in; shown, not counted in cash. */
-      totalNet: round(salesCashNet + collectionCashNet + nonCashNet),
+      totalNet: round(salesCashNet + collectionCashNet + nonCashEntriesNet),
       expenses: expenseTotal, forwardedToBank, turnedOverToFinance, totalCashOut, remainingCashOnHand: round(totalCashIn - totalCashOut), totals: totalCashIn,
     },
     notes,
+    /** Pending cash per MAS (from CARRY_START), as of the end of the report's last day. */
+    pending: pendingList.map((line) => ({ ...line, when: whenLabel(kind, line.receivedOn, weeks) })),
     /** Each turnover difference behind the two cash lines, and the ones still open (they stop the audit approval). */
     turnover: {
       encoded: turnover.encoded.map((item) => ({ id: item.id, kind: item.kind, mas: item.mas, branch: item.branch, dateRemitted: item.dateRemitted, controlTotal: item.controlTotal, systemTotal: item.systemTotal, difference: item.cashEffect, note: item.note, status: item.status, settlement: item.settlement, resolution: item.resolution, remittanceId: item.remittanceId })),

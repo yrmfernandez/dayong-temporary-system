@@ -141,7 +141,8 @@ export async function addDeposit(input: Record<string, unknown>, clerk: { employ
  * batch's MAS, the method as bank account and transfer type, and the reference no. in the remarks. It takes no cash
  * out (non-cash), so it is shown in Bank Deposits and Cash Remitted to Finance with its reference. Only from
  * CARRY_START: before that, bank and e-wallet payments still count as cash on hand. The amount is the entries'
- * remittance only: Fidelity and penalty may be paid in cash and stay in the cash summary. One reference may be on
+ * remittance with the batch's Fidelity and penalty (owner, December 2, 2026: they come with the transfer, not as cash,
+ * so they are out of the cash summary too; lib/clerk-report.ts). One reference may be on
  * several batches (one transfer for New Sales and Collections, or for several days), as a non-cash record takes no
  * cash out. Runs inside the batch's save. Returns the deposit ID.
  */
