@@ -3843,6 +3843,19 @@ test('pending cash per MAS: in the cash on hand until encoded, in parts or with 
   await assert.rejects(() => sys(() => pendingCash.voidPendingCash(typo.id, 'Typed twice', { employeeId: 'DPE-8', isAdmin: false })), /only pending cash you recorded/);
   await sys(() => pendingCash.voidPendingCash(typo.id, 'Typed twice', by));
   assert.equal((await report('daily', '2026-12-05')).pending.some((line) => line.id === typo.id), false);
+  // Recorded after its batch was already encoded (CABALLERO, JENNY, December 2, 2026): Already encoded links it.
+  await query(`insert into employees (employee_id, full_name) values ('MAS-1', 'Maria') on conflict do nothing`);
+  await query(`update collections set collection_batch_id = 'CBT-' || collection_id, accountable_employee_id = 'MAS-1'`);
+  const late = await sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-1', masName: 'Maria', amount: 300, kind: 'Collections', date: '2026-12-03' }, clerk, '2026-12-05'));
+  assert.match(await pendingCash.alreadyEncodedHint(late.id), /already has a batch you encoded on or after 2026-12-03 \(Collections 2026-12-03, ₱1200\.00\)/);
+  const batches = await pendingCash.encodedBatchesFor(late.id, by);
+  assert.deepEqual(batches.map((batch) => [batch.key, batch.total, batch.linked, batch.free]), [['CBT-COL-3', 3200, 2000, 1200]], 'COL-4 is all linked');
+  await assert.rejects(() => sys(() => pendingCash.linkPendingToBatch(late.id, { batchKey: 'CBT-COL-4' }, by)), /already all linked/);
+  await assert.rejects(() => sys(() => pendingCash.linkPendingToBatch(late.id, { batchKey: 'CBT-NONE' }, by)), /not one of Maria's batches/);
+  await assert.rejects(() => sys(() => pendingCash.linkPendingToBatch(late.id, { batchKey: 'CBT-COL-3', amount: 400 }, by)), /Only ₱300\.00/);
+  const linked = await sys(() => pendingCash.linkPendingToBatch(late.id, { batchKey: 'CBT-COL-3' }, by));
+  assert.deepEqual([linked.amount, linked.encodedOn, linked.left], [300, '2026-12-03', 0]);
+  assert.equal((await report('daily', '2026-12-03')).cash.pendingCash, 350, 'encoded the day received: not pending at its end');
   await sys(() => pendingCash.releasePendingUses(['COL-4']));
   assert.equal((await pendingCash.openPendingFor('DPE-7', 'AGDAO', 'MAS-1', 'Collections'))[0].left, 350, 'COL-4 deleted: its 350 is pending again');
 });

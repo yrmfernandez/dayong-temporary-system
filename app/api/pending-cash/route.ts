@@ -1,6 +1,6 @@
 import { canAccessPath } from "@/lib/access-control";
-import { getSessionUser } from "@/lib/auth-server";
-import { openPendingFor } from "@/lib/pending-cash";
+import { canManageUsers, getSessionUser } from "@/lib/auth-server";
+import { encodedBatchesFor, openPendingFor } from "@/lib/pending-cash";
 
 /**
  * The signed-in clerk's pending cash still open for a MAS and branch (owner, December 2, 2026; lib/pending-cash.ts),
@@ -9,8 +9,17 @@ import { openPendingFor } from "@/lib/pending-cash";
  */
 export async function GET(request: Request) {
   const user = await getSessionUser();
-  if (!user || !(canAccessPath(user, "/collections") || canAccessPath(user, "/new-sales"))) return Response.json({ success: false, message: "You do not have access." }, { status: 403 });
+  if (!user || !(canAccessPath(user, "/collections") || canAccessPath(user, "/new-sales") || canAccessPath(user, "/reports"))) return Response.json({ success: false, message: "You do not have access." }, { status: 403 });
   const url = new URL(request.url);
+  // ?line=PND-…: batches already encoded that may hold that line's cash (Already encoded on the report's Notes tab).
+  if (url.searchParams.get("line")) {
+    try {
+      const batches = await encodedBatchesFor(url.searchParams.get("line") ?? "", { employeeId: user.employeeId, isAdmin: await canManageUsers() });
+      return Response.json({ success: true, batches }, { headers: { "Cache-Control": "private, no-store" } });
+    } catch (error) {
+      return Response.json({ success: false, message: error instanceof Error ? error.message : "Unable to read the batches." }, { status: 400 });
+    }
+  }
   const batch = url.searchParams.get("kind") === "New Sales" ? "New Sales" : "Collections";
   try {
     const open = await openPendingFor(user.employeeId, url.searchParams.get("branch") ?? "", url.searchParams.get("mas") ?? "", batch);

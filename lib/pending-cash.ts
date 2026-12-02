@@ -65,9 +65,16 @@ function lineAsOf(row: typeof lines.$inferSelect, rowUses: Array<typeof uses.$in
 
 /** A clerk's lines (not voided) received on or before `day`, as of the end of `day`; `branch` "" = every branch. */
 export async function pendingLines(employeeId: string, day: string, branch = ""): Promise<PendingLine[]> {
-  const rows = await currentDb().select().from(lines)
-    .where(and(eq(lines.employee_id, employeeId), ne(lines.status, "Voided"), lte(lines.received_on, day)))
-    .orderBy(asc(lines.received_on), asc(lines.row_seq));
+  let rows: Array<typeof lines.$inferSelect>;
+  try {
+    rows = await currentDb().select().from(lines)
+      .where(and(eq(lines.employee_id, employeeId), ne(lines.status, "Voided"), lte(lines.received_on, day)))
+      .orderBy(asc(lines.received_on), asc(lines.row_seq));
+  } catch (error) {
+    // Before migration 0064 reaches a database the reports still open, with no pending cash per MAS.
+    if ((error as { code?: string; cause?: { code?: string } })?.code === "42P01" || (error as { cause?: { code?: string } })?.cause?.code === "42P01") return [];
+    throw error;
+  }
   const mine = rows.filter((row) => !branch || branchKey(row.branch) === branchKey(branch));
   if (!mine.length) return [];
   const used = await currentDb().select().from(uses).where(inArray(uses.pending_id, mine.map((row) => row.pending_id))).orderBy(asc(uses.applied_on), asc(uses.row_seq));
@@ -195,6 +202,79 @@ export async function applyPendingCash(input: { employeeId: string; branch: stri
     parts.push(`₱${item.amount.toFixed(2)} of ${row.pending_id} (${row.received_on})`);
   }
   return { total, note: `Pending cash ${parts.join(", ")}` };
+}
+
+/**
+ * Batches already encoded that may hold a line's cash (owner, December 2, 2026: CABALLERO, JENNY encoded SUYMAN,
+ * NELSON's ₱2,078 at 13:35 and recorded it as pending cash at 15:38, so it stayed pending and was counted twice): the
+ * clerk's batches of the line's MAS and branch encoded on or after the day received, of the line's kind, with how much
+ * of each is not yet linked to pending cash. Collections by batch; New Sales by the save they were encoded in.
+ */
+export type EncodedBatch = { key: string; kind: "Collections" | "New Sales"; encodedOn: string; dateRemitted: string; entryIds: string[]; total: number; linked: number; free: number };
+const rowsOf = <T,>(result: unknown): T[] => (Array.isArray(result) ? result : (result as { rows?: T[] }).rows ?? []) as T[];
+async function batchesFor(row: typeof lines.$inferSelect): Promise<EncodedBatch[]> {
+  const day = (column: string) => sql.raw(`((coalesce(${column})) at time zone 'Asia/Manila')::date`);
+  const found: EncodedBatch[] = [];
+  const add = (kind: EncodedBatch["kind"], list: Array<{ key: string; encoded_on: string; date_remitted: string; ids: string[]; total: number }>) => list.forEach((item) => found.push({ key: item.key, kind, encodedOn: text(item.encoded_on), dateRemitted: text(item.date_remitted), entryIds: item.ids ?? [], total: round(Number(item.total) || 0), linked: 0, free: 0 }));
+  if (kindFits(row.entry_kind, "Collections")) add("Collections", rowsOf(await currentDb().execute(sql`
+    select collection_batch_id as key, min(${day("encoded_at, created_at")})::text as encoded_on, max(date_remitted)::text as date_remitted, array_agg(collection_id order by collection_id) as ids,
+      sum(coalesce(remittance_amount, 0) + coalesce(fidelity_amount, 0))::float8 as total
+    from collections where encoded_by_employee_id = ${row.employee_id} and accountable_employee_id = ${text(row.mas_employee_id)} and lower(trim(coalesce(branch, ''))) = ${branchKey(row.branch)}
+      and lower(coalesce(status, '')) = 'posted' and ${day("encoded_at, created_at")} >= ${row.received_on}::date and collection_batch_id is not null
+    group by collection_batch_id order by 2, 1`)));
+  if (kindFits(row.entry_kind, "New Sales")) add("New Sales", rowsOf(await currentDb().execute(sql`
+    select coalesce(encoded_at, date_created)::text as key, min(${day("encoded_at, date_created")})::text as encoded_on, max(date_remitted)::text as date_remitted, array_agg(sale_id order by sale_id) as ids,
+      sum(coalesce(remittance_amount, amount_paid, 0) + coalesce(fidelity_amount, 0))::float8 as total
+    from sales where encoded_by_employee_id = ${row.employee_id} and accountable_employee_id = ${text(row.mas_employee_id)} and lower(trim(coalesce(branch, ''))) = ${branchKey(row.branch)}
+      and ${day("encoded_at, date_created")} >= ${row.received_on}::date
+    group by 1 order by 2, 1`)));
+  if (!found.length) return [];
+  const allIds = found.flatMap((batch) => batch.entryIds);
+  const linked = rowsOf<{ entry_ids: string[]; amount: number }>(await currentDb().execute(sql`select entry_ids, amount::float8 as amount from pending_cash_uses where entry_ids ?| array[${sql.join(allIds.map((id) => sql`${id}`), sql`, `)}]::text[]`));
+  return found.map((batch) => {
+    const taken = round(linked.filter((use) => (use.entry_ids ?? []).some((id) => batch.entryIds.includes(id))).reduce((total, use) => total + Number(use.amount), 0));
+    return { ...batch, linked: taken, free: round(Math.max(0, batch.total - taken)) };
+  });
+}
+
+/** The batches a line may be linked to (the clerk's own line), with cash not yet linked. */
+export async function encodedBatchesFor(id: string, by: { employeeId: string; isAdmin: boolean }) {
+  const [row] = await currentDb().select().from(lines).where(eq(lines.pending_id, text(id)));
+  if (!row || row.status === "Voided") throw new Error("Pending cash not found.");
+  if (!owns(row, by)) throw new Error("You can see only pending cash you recorded.");
+  return (await batchesFor(row)).filter((batch) => batch.free > 0);
+}
+
+/**
+ * Links a line to a batch already encoded: that much of it was encoded on the batch's day (it leaves the pending cash
+ * from that day's report). No more than still pending, nor than the batch's cash not yet linked.
+ */
+export async function linkPendingToBatch(id: string, input: { batchKey?: unknown; amount?: unknown }, by: { employeeId: string; isAdmin: boolean }) {
+  getEncoder();
+  return inTransaction(async () => {
+    const row = await lockLine(id);
+    if (!owns(row, by)) throw new Error("You can link only pending cash you recorded.");
+    if (row.closed_on) throw new Error("This pending cash is closed.");
+    const batch = (await batchesFor(row)).find((item) => item.key === text(input.batchKey));
+    if (!batch) throw new Error(`That batch is not one of ${row.mas_name}'s batches you encoded on or after ${row.received_on}.`);
+    if (batch.free <= 0) throw new Error("That batch is already all linked to pending cash.");
+    const line = lineAsOf(row, await usesOf(row.pending_id), "9999-12-31");
+    const amount = round(Number(input.amount ?? Math.min(line.left, batch.free)));
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter how much of the pending cash this batch encoded.");
+    if (toCents(amount) > toCents(line.left)) throw new Error(`Only ₱${line.left.toFixed(2)} of this pending cash is still pending.`);
+    if (toCents(amount) > toCents(batch.free)) throw new Error(`Only ₱${batch.free.toFixed(2)} of that batch is not yet linked to pending cash.`);
+    await currentDb().insert(uses).values({ use_id: createReadableId("PNU"), pending_id: row.pending_id, entry_kind: batch.kind, entry_ids: batch.entryIds, amount, applied_on: batch.encodedOn, ...encodedBy() });
+    return { id: row.pending_id, amount, encodedOn: batch.encodedOn, left: round(line.left - amount) };
+  });
+}
+
+/** After a line is recorded: batches already encoded that may hold it, for a warning. */
+export async function alreadyEncodedHint(id: string) {
+  const [row] = await currentDb().select().from(lines).where(eq(lines.pending_id, text(id)));
+  if (!row) return "";
+  const batches = (await batchesFor(row)).filter((batch) => batch.free > 0);
+  if (!batches.length) return "";
+  return ` ${row.mas_name} already has ${batches.length === 1 ? "a batch" : `${batches.length} batches`} you encoded on or after ${row.received_on} (${batches.map((batch) => `${batch.kind} ${batch.encodedOn}, ₱${batch.free.toFixed(2)}`).join("; ")}). If this cash is in it, press Already encoded on the line, or it is counted twice.`;
 }
 
 /** Entries deleted (Administrator delete, Member Corrections): the pending cash they took is pending again. */

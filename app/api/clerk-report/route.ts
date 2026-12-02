@@ -10,7 +10,7 @@ import { addDeposit, editDeposit, saveCashBeg, saveReportNotes, voidDeposit } fr
 import { FINANCE_TURNOVER } from "@/lib/cash-turnover";
 import { listCashCounts, recordCashCount } from "@/lib/cash-position";
 import { depositDayProblem } from "@/lib/deposit-day";
-import { addPendingCash, closePendingCash, editPendingCash, voidPendingCash } from "@/lib/pending-cash";
+import { addPendingCash, alreadyEncodedHint, closePendingCash, editPendingCash, linkPendingToBatch, voidPendingCash } from "@/lib/pending-cash";
 import { withEncoder } from "@/lib/encoder-context";
 import { createExpense, deleteExpense, editExpense } from "@/lib/finance-data";
 import { getBranches } from "@/lib/google-sheets-data";
@@ -121,6 +121,7 @@ async function lockedBy(body: Record<string, unknown>, employeeId: string) {
   if (action === "add-pending") days.push([text(body.date), "daily"]);
   if (["edit-pending", "void-pending"].includes(action)) days.push([await clerkItemDay("pending", id), "daily"]);
   if (action === "close-pending") days.push([manilaNow().date, "daily"]);
+  if (action === "link-pending") days.push([await clerkItemDay("pending", id), "daily"]);
   if (action === "save-notes" || action === "save-cash-beg") {
     const kind = asAuditPeriod(body.kind);
     days.push([periodStart(kind, text(body.date)), kind]);
@@ -225,7 +226,7 @@ export const POST = withEncoder(async (request: Request) => {
           const dayProblem = depositDayProblem(body);
           if (dayProblem) throw new Error(dayProblem.replace(/deposit/gi, "pending cash"));
           const saved = await addPendingCash(input, clerk);
-          return Response.json({ success: true, message: `Pending cash ${saved.id} recorded for ${mas.name}. It is in your cash on hand until encoded.` });
+          return Response.json({ success: true, message: `Pending cash ${saved.id} recorded for ${mas.name}. It is in your cash on hand until encoded.${await alreadyEncodedHint(saved.id)}` });
         }
         await editPendingCash(text(body.id), input, { employeeId: user.employeeId, isAdmin: await canManageUsers() });
         return Response.json({ success: true, message: "Pending cash updated." });
@@ -233,6 +234,11 @@ export const POST = withEncoder(async (request: Request) => {
       case "void-pending":
         await voidPendingCash(text(body.id), text(body.reason), { employeeId: user.employeeId, isAdmin: await canManageUsers() });
         return Response.json({ success: true, message: "Pending cash voided." });
+      // A line whose cash was encoded before it was recorded (owner, December 2, 2026).
+      case "link-pending": {
+        const linked = await linkPendingToBatch(text(body.id), { batchKey: body.batchKey, amount: body.amount }, { employeeId: user.employeeId, isAdmin: await canManageUsers() });
+        return Response.json({ success: true, message: `₱${linked.amount.toFixed(2)} of pending cash ${linked.id} marked encoded on ${linked.encodedOn}${linked.left > 0 ? `; ₱${linked.left.toFixed(2)} still pending` : ""}.` });
+      }
       case "close-pending": {
         const closed = await closePendingCash(text(body.id), { kind: body.closeKind, reason: body.reason }, { employeeId: user.employeeId, isAdmin: await canManageUsers(), name: clerk.name });
         return Response.json({ success: true, message: `₱${closed.closed.toFixed(2)} of pending cash ${closed.id} closed; it leaves today's cash on hand.` });

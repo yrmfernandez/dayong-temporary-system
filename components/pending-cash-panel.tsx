@@ -6,6 +6,7 @@ import { promptDialog } from "@/components/app-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ClerkReport } from "@/lib/clerk-report";
+import type { EncodedBatch } from "@/lib/pending-cash";
 import { formatDate as showDate } from "@/lib/date-format";
 
 type Line = ClerkReport["pending"][number];
@@ -35,6 +36,15 @@ export function PendingCashPanel({ report, masChoices, act, saving }: { report: 
   const [form, setForm] = useState(blank);
   const [editing, setEditing] = useState<Line | null>(null);
   const [closing, setClosing] = useState<{ id: string; kind: string; reason: string } | null>(null);
+  // Already encoded (owner, December 2, 2026): a batch saved before the line was recorded is linked to it here.
+  const [linking, setLinking] = useState<{ id: string; batches: EncodedBatch[] | null; message: string } | null>(null);
+  async function openLinking(id: string) {
+    setLinking({ id, batches: null, message: "" });
+    try {
+      const result = await (await fetch(`/api/pending-cash?line=${encodeURIComponent(id)}`, { cache: "no-store" })).json();
+      setLinking({ id, batches: result.success ? result.batches : [], message: result.success ? "" : result.message ?? "Unable to read the batches." });
+    } catch { setLinking({ id, batches: [], message: "Unable to read the batches." }); }
+  }
   const open = report.pending.filter((line) => line.left > 0);
   async function save() {
     const body = { ...form, amount: Number(form.amount) };
@@ -80,8 +90,23 @@ export function PendingCashPanel({ report, masChoices, act, saving }: { report: 
                     <span className="flex flex-wrap gap-2">
                       {untouched && <button type="button" className="text-primary underline" onClick={() => { setEditing(line); setForm({ masEmployeeId: line.masEmployeeId, amount: String(line.amount), kind: line.kind, note: line.note, date: line.receivedOn }); }}>Edit</button>}
                       {untouched && <button type="button" className="text-red-700 underline" onClick={async () => { const reason = await promptDialog("Why is this pending cash being voided?", { required: true }); if (reason) void act({ action: "void-pending", id: line.id, reason }); }}>Void</button>}
+                      {line.left > 0 && !line.closeKind && <button type="button" className="text-primary underline" onClick={() => void openLinking(line.id)}>Already encoded</button>}
                       {line.left > 0 && !line.closeKind && <button type="button" className="text-red-700 underline" onClick={() => setClosing({ id: line.id, kind: CLOSE_KINDS[0], reason: "" })}>Close the rest</button>}
                     </span>
+                    {linking?.id === line.id && <div className="mt-1 min-w-64 space-y-1 rounded border p-2">
+                      <p className="font-medium">Batches of {line.masName} you encoded on or after {showDate(line.receivedOn)}</p>
+                      {linking.batches === null && <p className="text-muted-foreground">Loading...</p>}
+                      {linking.message && <p className="text-red-700 dark:text-red-400">{linking.message}</p>}
+                      {linking.batches?.length === 0 && !linking.message && <p className="text-muted-foreground">None with cash not yet linked.</p>}
+                      {linking.batches?.map((batch) => {
+                        const amount = Math.min(line.left, batch.free);
+                        return <div key={batch.key} className="flex flex-wrap items-center justify-between gap-2">
+                          <span>{batch.kind} encoded {showDate(batch.encodedOn)} · Date Remitted {showDate(batch.dateRemitted)} · {batch.entryIds.length} entr{batch.entryIds.length === 1 ? "y" : "ies"} · ₱{peso(batch.free)}{batch.linked ? ` not linked (of ₱${peso(batch.total)})` : ""}</span>
+                          <Button type="button" size="sm" variant="outline" disabled={saving} onClick={async () => { if (await act({ action: "link-pending", id: line.id, batchKey: batch.key, amount })) setLinking(null); }}>Encoded here ₱{peso(amount)}</Button>
+                        </div>;
+                      })}
+                      <Button type="button" size="sm" variant="ghost" onClick={() => setLinking(null)}>Close</Button>
+                    </div>}
                     {closing?.id === line.id && <form className="mt-1 grid min-w-56 gap-1" onSubmit={async (event) => { event.preventDefault(); if (await act({ action: "close-pending", id: line.id, closeKind: closing.kind, reason: closing.reason })) setClosing(null); }}>
                       <select className={field} value={closing.kind} onChange={(event) => setClosing({ ...closing, kind: event.target.value })}>{CLOSE_KINDS.map((kind) => <option key={kind}>{kind}</option>)}</select>
                       <Input className="h-8" placeholder="Reason *" value={closing.reason} onChange={(event) => setClosing({ ...closing, reason: event.target.value })} />
