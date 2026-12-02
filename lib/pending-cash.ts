@@ -81,6 +81,21 @@ export async function pendingLines(employeeId: string, day: string, branch = "")
   return mine.map((row) => lineAsOf(row, used.filter((use) => use.pending_id === row.pending_id), day));
 }
 
+/**
+ * Pending cash as cash flow (owner, December 2, 2026: CABALLERO, JENNY's Dec 2 report counted again the ₱2,078 she
+ * received on Dec 1 and encoded on Dec 2, as her report has no confirmed cash count to carry from). The cash comes in
+ * the day it is received; when it is encoded later the same amount is taken off, as the entries bring it in again;
+ * closing the rest takes it out. So any report, carried or not, and a cash count (which holds the pending cash) agree.
+ * `inRange(day)` says which days count; lines read as of the last day.
+ */
+export function pendingFlow(list: PendingLine[], inRange: (day: string) => boolean, branch = "") {
+  const mine = list.filter((line) => !branch || branchKey(line.branch) === branchKey(branch));
+  const received = round(mine.filter((line) => inRange(line.receivedOn)).reduce((total, line) => total + line.amount, 0));
+  const encoded = round(mine.reduce((total, line) => total + line.uses.filter((use) => inRange(use.appliedOn)).reduce((sum, use) => sum + use.amount, 0), 0));
+  const closed = round(mine.filter((line) => line.closedOn && inRange(line.closedOn)).reduce((total, line) => total + line.closed, 0));
+  return { received, encoded, closed, net: round(received - encoded - closed) };
+}
+
 /** The cash still pending at the end of a day, from lines read as of that day. */
 export const pendingLeft = (list: PendingLine[], branch = "") => round(list.filter((line) => !branch || branchKey(line.branch) === branchKey(branch)).reduce((total, line) => total + line.left, 0));
 

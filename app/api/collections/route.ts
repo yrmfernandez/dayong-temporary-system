@@ -1,11 +1,12 @@
 import { refuseOnDayOff } from "@/lib/day-off";
+import { batchPaidBy } from "@/lib/remittance-methods";
 import { applyPendingCash, pendingCashAsked } from "@/lib/pending-cash";
 import { clearingProblem, dateRemittedReasonProblem, pickedClearingProblem, releaseSubmissionClearing, waitingBatchProblem } from "@/lib/clearing";
 import { normalizeOrNumber, orNumberProblem } from "@/lib/or-number";
 import { submitCashAfterSave } from "@/lib/remittance-workflow";
 import { createReadableId } from "@/lib/readable-id";
 import { manilaNow } from "@/lib/remittance-deadline";
-import { cashCountControlTotal, cashCountNote, cashCountsProblem, cashCountTotal, checkBackdate, controlTotalProblem, expectedCash, lateCheckDay, lateEntryReason, PAYMENT_REFERENCE_MAX, paymentReferenceProblem, type VarianceRow } from "@/lib/entry-controls";
+import { cashCountNote, cashCountsProblem, cashCountTotal, checkBackdate, controlTotalProblem, expectedCash, lateCheckDay, lateEntryReason, PAYMENT_REFERENCE_MAX, paymentReferenceProblem, type VarianceRow } from "@/lib/entry-controls";
 import { recordBatchTransfer } from "@/lib/clerk-cash";
 import { recordTurnoverVariance, TURNOVER_NOTE_MAX, varianceLabel } from "@/lib/turnover-variance";
 import { loadWorkCalendar } from "@/lib/work-calendar";
@@ -249,6 +250,10 @@ async function saveCollections(request: Request, user: SessionUser) {
       // The batch's total remittance (server calculation, plus Fidelity) is compared with the net total on the turnover
       // sheet. Short or over still saves; the difference is recorded with the batch (lib/turnover-variance.ts).
       const totalRemittance = (remittanceCents + Math.round(fidelity * 100)) / 100;
+      // Paid by for the Fidelity and penalty (owner, December 2, 2026; lib/payment-parts.ts): kept on the first row; each
+      // part goes to cash or to Bank Deposits as a transfer of its own method and reference.
+      const paidBy = await batchPaidBy(body, { method: paymentMethod, reference: paymentReference, remittance: remittanceCents / 100, fidelity, penalty, handover: Boolean(handover) });
+      if (rows[0]) Object.assign(rows[0], { fidelity_paid_by: paidBy.fidelityPaidBy || null, fidelity_reference: paidBy.fidelityReference || null, penalty_paid_by: paidBy.penaltyPaidBy || null, penalty_reference: paidBy.penaltyReference || null });
       // Cash batch (owner, November 27, 2026): the cash counted, compared with total remittance + penalty; recorded as
       // control total = counted − penalty (lib/entry-controls.ts). A page opened before still sends the control total.
       // Counted by denomination (cashCount): the total is worked out from the pieces, not taken from the page.
@@ -259,7 +264,8 @@ async function saveCollections(request: Request, user: SessionUser) {
       // Pending cash of this MAS the clerk already holds (owner, December 2, 2026; lib/pending-cash.ts): that part of the
       // batch is not counted again, so the cash counted is compared with the rest. Checked and linked after the save below.
       const pendingAsked = cashCount && !dto ? pendingCashAsked(body.pendingCash) : 0;
-      const expectedNow = (toCents(expectedCash(totalRemittance, penalty) ?? 0) - toCents(pendingAsked)) / 100;
+      // A cash batch counts only its cash parts: Fidelity or penalty paid by GCash or bank is not in the cash.
+      const expectedNow = (toCents(expectedCash(totalRemittance, penalty) ?? 0) - toCents(pendingAsked) - toCents(paidBy.split.nonCashExtras)) / 100;
       const controlProblem = handover ? "" : cashCount ? controlTotalProblem(counted, expectedNow, true, pendingAsked > 0) : controlTotalProblem(body.controlTotal, totalRemittance);
       if (controlProblem) throw new Error(controlProblem);
       const controlNote = String(body.controlTotalNote ?? "").trim();
@@ -275,12 +281,12 @@ async function saveCollections(request: Request, user: SessionUser) {
       // A bank or e-wallet batch is recorded in Bank Deposits (non-cash) with its MAS and reference, from December 1, 2026,
       // with its Fidelity and penalty: they come with the transfer, not as cash (owner, December 2, 2026).
       const pendingUsed = pendingAsked > 0 ? await applyPendingCash({ employeeId: getEncoder().employeeId, branch: selectedBranch.name, masEmployeeId: accountable.id, batch: "Collections", entryIds: ids, applied: body.pendingCash, batchTotal: totalRemittance }) : { total: 0, note: "" };
-      if (!paymentMethod.isCash) await recordBatchTransfer({ kind: "Collections", branch: selectedBranch.name, mas: accountable.name, method: paymentMethod.name, reference: paymentReference, amount: (remittanceCents + toCents(fidelity) + toCents(penalty)) / 100, entryIds: [batchId] });
+      if (!handover) for (const transfer of paidBy.split.transfers) await recordBatchTransfer({ kind: "Collections", branch: selectedBranch.name, mas: accountable.name, method: transfer.method, reference: transfer.reference, amount: transfer.amount, entryIds: [batchId], parts: transfer.parts });
       if (handover) {
         const settled = await settleHandover({ clearingId, kind: "Collections", entryIds: ids, batchTotal: totalRemittance, branch: selectedBranch.name, mas: accountable.name, accountableEmployeeId: accountable.id, dateRemitted });
         return { ids, grossCents, variance: settled?.variance ?? null, cashCount: false, handover: settled };
       }
-      const variance = await recordTurnoverVariance({ kind: "Collections", entryIds: ids, branch: selectedBranch.name, mas: accountable.name, accountableEmployeeId: accountable.id, dateRemitted, controlTotal: cashCount ? (toCents(cashCountControlTotal(counted || 0, penalty)) + toCents(pendingUsed.total)) / 100 : Math.round(Number(body.controlTotal) * 100) / 100, systemTotal: totalRemittance, note: cashCount ? [cashCountNote(counted || 0, penalty, controlNote, body.cashCount), pendingUsed.note].filter(Boolean).join(" | ") : controlNote, context: { fidelity, penalty, cash: cashCount, controlTotal: cashCount ? undefined : Number(body.controlTotal), rows: causeRows } });
+      const variance = await recordTurnoverVariance({ kind: "Collections", entryIds: ids, branch: selectedBranch.name, mas: accountable.name, accountableEmployeeId: accountable.id, dateRemitted, controlTotal: cashCount ? (toCents(totalRemittance) + toCents(counted || 0) - toCents(expectedNow)) / 100 : Math.round(Number(body.controlTotal) * 100) / 100, systemTotal: totalRemittance, note: cashCount ? [cashCountNote(counted || 0, penalty, controlNote, body.cashCount), pendingUsed.note].filter(Boolean).join(" | ") : controlNote, context: { fidelity, penalty, cash: cashCount, controlTotal: cashCount ? undefined : Number(body.controlTotal), rows: causeRows } });
       return { ids, grossCents, variance, cashCount, handover: null };
     });
     // Saved as DTO, the batch's Mark remitted clearing (the MAS's handover) gets no entries: removed, as nothing is encoded under it.

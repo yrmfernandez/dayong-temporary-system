@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
+import { batchPaidBy } from "@/lib/remittance-methods";
 import { accountState, COLLECTION_CHANNELS, incentiveRoleFor, monthCount, monthIndex, monthName, paymentsByEnrollment, validatePayment, validMonth, type AccountPayment } from "@/lib/account-rules";
 import { commitCollections, loadAccountData, type NewCollection } from "@/lib/account-data";
 import { planDeletion } from "@/lib/admin-delete";
@@ -90,6 +91,8 @@ export type EditableBatch = {
   penalty: number;
   penaltyNote: string;
   fidelity: number;
+  /** How the Fidelity and penalty were paid (owner, December 2, 2026; lib/payment-parts.ts): blank = same as the remittance. */
+  paidBy: { fidelity: string; fidelityReference: string; penalty: string; penaltyReference: string };
   entries: Array<{
     id: string; memberNumber: string; memberName: string; program: string;
     /** Collections: the member and program it is on, for the Collections form. */
@@ -194,6 +197,7 @@ export async function getReturnedBatch(ids: string[], by: By, branch = ""): Prom
       dateRemitted: day(first.date_remitted), dateRemittedReason: text(first.date_remitted_reason), paymentMethod: text(first.payment_method) || "Cash", paymentReference: text(first.payment_reference), collectedBy: "", orc: false,
       penalty: rows.reduce((sum, row) => sum + Number(row.penalty_amount ?? 0), 0), penaltyNote: rows.map((row) => text(row.penalty_note)).find(Boolean) ?? "",
       fidelity: rows.reduce((sum, row) => sum + Number(row.fidelity_amount ?? 0), 0),
+      paidBy: { fidelity: rows.map((row) => text(row.fidelity_paid_by)).find(Boolean) ?? "", fidelityReference: rows.map((row) => text(row.fidelity_reference)).find(Boolean) ?? "", penalty: rows.map((row) => text(row.penalty_paid_by)).find(Boolean) ?? "", penaltyReference: rows.map((row) => text(row.penalty_reference)).find(Boolean) ?? "" },
       entries: rows.map((row) => ({
         ...blank, id: row.sale_id, memberNumber: text(row.member_number), memberName: `${text(row.first_name)} ${text(row.surname)}`.trim(), program: programName.get(row.program_id) ?? row.program_id,
         orNumber: "", orDate: day(row.or_date), amount: Number(row.amount_paid ?? 0), backdateReason: text(row.backdate_reason), noIncentiveReason: text(row.no_incentive_reason), cashOnSpot: row.cash_on_spot === true,
@@ -230,6 +234,7 @@ export async function getReturnedBatch(ids: string[], by: By, branch = ""): Prom
     orc: text(first.collected_by_role) === "Collector" && rows.some(orcOf),
     penalty: rows.reduce((sum, row) => sum + Number(row.penalty_amount ?? 0), 0), penaltyNote: rows.map((row) => text(row.penalty_note)).find(Boolean) ?? "",
     fidelity: rows.reduce((sum, row) => sum + Number(row.fidelity_amount ?? 0), 0),
+    paidBy: { fidelity: rows.map((row) => text(row.fidelity_paid_by)).find(Boolean) ?? "", fidelityReference: rows.map((row) => text(row.fidelity_reference)).find(Boolean) ?? "", penalty: rows.map((row) => text(row.penalty_paid_by)).find(Boolean) ?? "", penaltyReference: rows.map((row) => text(row.penalty_reference)).find(Boolean) ?? "" },
     entries: rows.map((row) => {
       const info = account.get(row.enrollment_id);
       return {
@@ -281,6 +286,7 @@ export type BatchEditInput = {
   /** Collections: ORC (a Collector batch only); left out, as encoded. */
   orc?: boolean;
   penalty?: number; penaltyNote?: string; fidelity?: number;
+  fidelityPaidBy?: string; fidelityReference?: string; penaltyPaidBy?: string; penaltyReference?: string;
   entries: EntryInput[];
   /** Collections: new entries for the batch. */
   added?: AddedCollection[];
@@ -299,6 +305,9 @@ export async function saveReturnedBatch(input: BatchEditInput, by: By) {
   if (penalty > 0 && penaltyNote.length < 3) throw new Error("Explain what the penalty is for (at least 3 characters).");
   if (penaltyNote.length > 300) throw new Error("The penalty note must be 300 characters or fewer.");
   if (!Number.isFinite(fidelity) || fidelity < 0) throw new Error("Fidelity must be zero or a positive amount.");
+  // Paid by (owner, December 2, 2026): checked like a new batch; the report and the carried cash follow it.
+  const paid = await batchPaidBy(input as unknown as Record<string, unknown>, { method, reference: text(input.paymentReference), remittance: 0, fidelity, penalty, handover: false });
+  const paidColumns = { fidelity_paid_by: paid.fidelityPaidBy || null, fidelity_reference: paid.fidelityReference || null, penalty_paid_by: paid.penaltyPaidBy || null, penalty_reference: paid.penaltyReference || null };
   const changes = new Map(input.entries.map((entry) => [text(entry.id), entry]));
   const rows = batch.kind === "New Sale" ? batch.sales : batch.collections;
   const idOf = (row: (typeof rows)[number]) => ("sale_id" in row ? row.sale_id : row.collection_id);
@@ -354,8 +363,8 @@ export async function saveReturnedBatch(input: BatchEditInput, by: By) {
       await removeEntry(tx, kind, id, plan);
       corrections.push({ module: `Delete ${kind}`, id, before: { title: plan.title, deleted: plan.effects }, after: { deleted: true } });
     }
-    if (batch.kind === "New Sale") await saveSales(tx, kept as typeof batch.sales, changes, { calendar, dateRemitted, dateRemittedReason, method: method.name, penalty, penaltyNote, fidelity, encodedOn, today, branchId: branch?.id ?? "", corrections, mas: newMas, branch: movedBranch?.name ?? null });
-    else await saveCollections(tx, kept as typeof batch.collections, changes, { calendar, dateRemitted, dateRemittedReason, method: method.name, reference: text(input.paymentReference), collectedBy: text(input.collectedBy), added, addedIds, first: batch.collections[0], orc: input.orc, penalty, penaltyNote, fidelity, encodedOn, today, branchId: branch?.id ?? "", corrections });
+    if (batch.kind === "New Sale") await saveSales(tx, kept as typeof batch.sales, changes, { calendar, dateRemitted, dateRemittedReason, method: method.name, penalty, penaltyNote, fidelity, paidColumns, encodedOn, today, branchId: branch?.id ?? "", corrections, mas: newMas, branch: movedBranch?.name ?? null });
+    else await saveCollections(tx, kept as typeof batch.collections, changes, { calendar, dateRemitted, dateRemittedReason, method: method.name, reference: text(input.paymentReference), collectedBy: text(input.collectedBy), added, addedIds, first: batch.collections[0], orc: input.orc, penalty, penaltyNote, fidelity, paidColumns, encodedOn, today, branchId: branch?.id ?? "", corrections });
   });
   // The saved batch stands even if the correction log cannot be written; the Audit Log has every change as well.
   for (const change of corrections) await recordCorrection(change.module, change.id, reason, change.before, change.after).catch(() => {});
@@ -407,7 +416,7 @@ async function removeEntry(tx: Transaction, kind: "sale" | "collection", id: str
   }
 }
 
-type Common = { mas?: { id: string; name: string } | null; branch?: string | null; calendar: WorkCalendar; dateRemitted: string; dateRemittedReason: string | null; method: string; penalty: number; penaltyNote: string; fidelity: number; encodedOn: string; today: string; branchId: string; corrections: Array<{ module: string; id: string; before: unknown; after: unknown }> };
+type Common = { mas?: { id: string; name: string } | null; branch?: string | null; calendar: WorkCalendar; dateRemitted: string; dateRemittedReason: string | null; method: string; penalty: number; penaltyNote: string; fidelity: number; paidColumns: Record<string, string | null>; encodedOn: string; today: string; branchId: string; corrections: Array<{ module: string; id: string; before: unknown; after: unknown }> };
 
 type SaleRow = typeof sales.$inferSelect;
 const beneficiaryOf = (item: typeof beneficiaries.$inferSelect): SaleBeneficiary => ({ surname: text(item.surname), firstName: text(item.first_name), middleName: text(item.middle_name), birthdate: isoDate(item.birthdate), relationship: text(item.relationship) });
@@ -554,6 +563,7 @@ async function saveSales(tx: Transaction, rows: SaleRow[], changes: Map<string, 
       ...(cashOnSpotChanged ? { cash_on_spot: cashOnSpot } : {}),
       penalty_amount: firstRow && common.penalty > 0 ? common.penalty : null, penalty_note: firstRow && common.penalty > 0 ? common.penaltyNote : null,
       fidelity_amount: firstRow && common.fidelity > 0 ? common.fidelity : null,
+      ...(firstRow ? common.paidColumns : { fidelity_paid_by: null, fidelity_reference: null, penalty_paid_by: null, penalty_reference: null }),
       program_id: details.programId, ...(programChanged ? registration : {}), ...memberAfter,
       ...(common.mas ? { mas: common.mas.name, accountable_employee_id: common.mas.id, mas_employee_id: common.mas.id } : {}),
       ...(common.branch ? { branch: common.branch } : {}),
@@ -689,6 +699,7 @@ async function saveCollections(tx: Transaction, rows: Array<typeof collections.$
       ...(incentiveMarkChanged ? { no_incentive_reason: noIncentiveReason || null } : {}),
       penalty_amount: firstRow && common.penalty > 0 ? common.penalty : null, penalty_note: firstRow && common.penalty > 0 ? common.penaltyNote : null,
       fidelity_amount: firstRow && common.fidelity > 0 ? common.fidelity : null,
+      ...(firstRow ? common.paidColumns : { fidelity_paid_by: null, fidelity_reference: null, penalty_paid_by: null, penalty_reference: null }),
     };
     const before = {
       enrollment_id: row.enrollment_id, member_id: row.member_id, member_number: row.member_number, mas: row.mas, program_id: row.program_id, month_from: text(row.month_from).slice(0, 7), nop_from: row.nop_from,

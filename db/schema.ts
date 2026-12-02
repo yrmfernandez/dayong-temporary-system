@@ -344,6 +344,9 @@ export const remittances = pgTable("remittances", {
   remarks: text(),
   rejection_reason: text(),
   fidelity_amount: money("fidelity_amount"),
+  /** A Fidelity entry handed in later: how it was paid (owner, December 2, 2026); blank = cash. */
+  fidelity_paid_by: text(),
+  fidelity_reference: text(),
   remittance_type: text(),
   time_remitted: text(),
   cash_count: text(),
@@ -402,6 +405,11 @@ export const sales = pgTable("sales", {
   mas_incentive: money("mas_incentive"),
   remittance_amount: money("remittance_amount"),
   fidelity_amount: money("fidelity_amount"),
+  /** How the Fidelity and penalty were paid (owner, December 2, 2026; lib/payment-parts.ts): blank = same as the remittance method. */
+  fidelity_paid_by: text(),
+  fidelity_reference: text(),
+  penalty_paid_by: text(),
+  penalty_reference: text(),
   forfeited_incentive: money("forfeited_incentive"),
   backdate_reason: text(),
   /** Why the Date Remitted is not the day the MAS was cleared (owner, October 13, 2026). */
@@ -877,6 +885,11 @@ export const collections = pgTable("collections", {
   penalty_amount: money("penalty_amount"),
   penalty_note: text(),
   fidelity_amount: money("fidelity_amount"),
+  /** How the Fidelity and penalty were paid (owner, December 2, 2026; lib/payment-parts.ts): blank = same as the remittance method. */
+  fidelity_paid_by: text(),
+  fidelity_reference: text(),
+  penalty_paid_by: text(),
+  penalty_reference: text(),
   forfeited_incentive: money("forfeited_incentive"),
   backdate_reason: text(),
   date_remitted: day("date_remitted"),
@@ -1113,6 +1126,8 @@ export const bank_deposits = pgTable("bank_deposits", {
    * ends at zero instead of below it (lib/clerk-report.ts).
    */
   whole_amount_added: money("whole_amount_added"),
+  /** A GCash or bank line of a cash handover (lib/mas-handover.ts): non-cash, received with the batch, not a deposit (owner, December 2, 2026). */
+  handover_clearing_id: text(),
   /**
    * Cash remitted to Finance (owner, November 27, 2026): Finance confirms the amount received before the clerk's audit
    * can be saved (lib/clerk-cash.ts decideFinanceRemittance). Pending, Confirmed or Rejected; blank on bank deposits and

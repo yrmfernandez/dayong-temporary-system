@@ -183,7 +183,7 @@ export const POST = withEncoder(async (request: Request) => {
         if (!clerk.branch) throw new Error("Choose the branch of the report.");
         const mas = employees.find((employee) => employee.id === text(body.masEmployeeId));
         if (!mas) throw new Error("Choose the MAS whose Fidelity this is.");
-        const input = { masEmployeeId: mas.id, masName: mas.name, amount: Number(body.amount), date: text(body.date), remarks: text(body.remarks) };
+        const input = { masEmployeeId: mas.id, masName: mas.name, amount: Number(body.amount), date: text(body.date), remarks: text(body.remarks), paidBy: text(body.paidBy), reference: text(body.reference) };
         if (body.action === "add-fidelity") {
           const saved = await createFidelitySlip({ ...input, branch: clerk.branch });
           return Response.json({ success: true, message: `Fidelity ${saved.id} saved; it counts in ${mas.name}'s Fidelity once approved in Remittances.` });

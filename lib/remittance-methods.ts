@@ -2,6 +2,7 @@ import { asc, eq } from "drizzle-orm";
 
 import { currentDb, encodedBy, schema } from "@/lib/db";
 import { createReadableId } from "@/lib/readable-id";
+import { splitParts } from "@/lib/payment-parts";
 
 const text = (value: unknown) => String(value ?? "").trim();
 const methods = schema.remittance_methods;
@@ -48,4 +49,27 @@ export async function savePaymentMethod(input: Record<string, unknown>) {
   const created = createReadableId("PMT");
   await currentDb().insert(methods).values({ remittance_method_id: created, ...values, ...encodedBy() });
   return { id: created, name, isCash, requiresReference, status };
+}
+
+/**
+ * Paid by for the Fidelity and penalty of a batch being saved (owner, December 2, 2026; lib/payment-parts.ts). Blank =
+ * same as the remittance method; otherwise an active method. A non-cash part with its own method needs its own reference.
+ * A handover batch (Mark remitted) keeps them with the handover's lines. Returns what is stored on the batch's first row
+ * and the split into cash and Bank Deposits transfers.
+ */
+export async function batchPaidBy(body: Record<string, unknown>, batch: { method: PaymentMethod; reference: string; remittance: number; fidelity: number; penalty: number; handover: boolean }) {
+  const all = (await getPaymentMethods()).filter((item) => item.status === "active");
+  const cashNames = new Set(all.filter((item) => item.isCash).map((item) => item.name.toLowerCase()).concat("cash"));
+  const own = (value: unknown, amount: number) => {
+    const name = batch.handover || !(amount > 0) ? "" : text(value);
+    if (!name || name.toLowerCase() === batch.method.name.toLowerCase()) return "";
+    const found = all.find((item) => item.name.toLowerCase() === name.toLowerCase());
+    if (!found) throw new Error(`${name} is not an active remittance method.`);
+    return found.name;
+  };
+  const fidelityPaidBy = own(body.fidelityPaidBy, batch.fidelity), penaltyPaidBy = own(body.penaltyPaidBy, batch.penalty);
+  const fidelityReference = fidelityPaidBy ? text(body.fidelityReference).slice(0, 100) : "", penaltyReference = penaltyPaidBy ? text(body.penaltyReference).slice(0, 100) : "";
+  const split = splitParts({ remittance: batch.remittance, method: batch.method.name, reference: batch.reference, fidelity: batch.fidelity, fidelityPaidBy, fidelityReference, penalty: batch.penalty, penaltyPaidBy, penaltyReference }, (method) => cashNames.has(method.toLowerCase()));
+  if (split.problem) throw new Error(split.problem);
+  return { fidelityPaidBy, fidelityReference, penaltyPaidBy, penaltyReference, split };
 }

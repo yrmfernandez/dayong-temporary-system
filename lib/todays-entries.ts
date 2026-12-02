@@ -1,5 +1,6 @@
 import { sql, type SQL } from "drizzle-orm";
 
+import { paidByOf } from "@/lib/payment-parts";
 import { GOOGLE_SHEET_ID, sheets } from "@/lib/google-sheets";
 import { PROGRAMS_RANGE } from "@/lib/sheet-ranges";
 import { readSheetRows } from "@/lib/sheets-on-db";
@@ -82,6 +83,8 @@ export type DayEntry = {
   /** How it was paid; cash needs no receipt photo (counted at Clearing). */
   paymentMethod: string;
   cash: boolean;
+  /** How the Fidelity and penalty were paid (owner, December 2, 2026; lib/payment-parts.ts): the method, and whether it is cash. */
+  fidelityPaidBy: string; penaltyPaidBy: string; fidelityCash: boolean; penaltyCash: boolean;
   /** Why the approver returned it (rejected its remittance); blank unless Returned. */
   returnReason: string;
 };
@@ -156,13 +159,18 @@ export async function getEntriesForRange(from: string, to: string, mode: TodayMo
   const collectionDifferent = collections[0]?.indexOf("different_incentive") ?? -1;
   const differentAt = (row: unknown[]) => collectionDifferent >= 0 && /^(true|yes|1)$/i.test(text(row[collectionDifferent]));
   const differentTypeAt = collections[0]?.indexOf("different_incentive_type") ?? -1, differentAmountAt = collections[0]?.indexOf("different_incentive_amount") ?? -1;
+  // How the Fidelity and penalty were paid (migration 0065), by header like the columns above.
+  const paidAt = (rows: unknown[][], name: string) => rows[0]?.indexOf(name) ?? -1;
+  const salePaid = { fidelity: paidAt(sales, "fidelity_paid_by"), penalty: paidAt(sales, "penalty_paid_by") }, collectionPaid = { fidelity: paidAt(collections, "fidelity_paid_by"), penalty: paidAt(collections, "penalty_paid_by") };
   const differentText = (row: unknown[]) => differentAt(row) ? differentLabel(differentTypeAt >= 0 ? text(row[differentTypeAt]) : "", differentAmountAt >= 0 ? row[differentAmountAt] : 0) : "";
 
-  type Base = Omit<DayEntry, "remittedAt" | "onRemittance" | "incentiveDeadline" | "warnings" | "photoId" | "photoIds" | "returnReason" | "cash">;
-  const entry = (values: Base): DayEntry => {
+  type Base = Omit<DayEntry, "remittedAt" | "onRemittance" | "incentiveDeadline" | "warnings" | "photoId" | "photoIds" | "returnReason" | "cash" | "fidelityPaidBy" | "penaltyPaidBy" | "fidelityCash" | "penaltyCash"> & { fidelityOwn?: string; penaltyOwn?: string };
+  const entry = ({ fidelityOwn = "", penaltyOwn = "", ...values }: Base): DayEntry => {
     const slipDate = text(slipRows.get(values.remittanceId)?.[3]).slice(0, 10);
+    const fidelityPaidBy = paidByOf(fidelityOwn, values.paymentMethod), penaltyPaidBy = paidByOf(penaltyOwn, values.paymentMethod);
     return {
       ...values,
+      fidelityPaidBy, penaltyPaidBy, fidelityCash: isCashMethod(fidelityPaidBy, cashNames), penaltyCash: isCashMethod(penaltyPaidBy, cashNames),
       // The office received the cash on the remittance slip's date; without a slip, the Date Remitted on the entry.
       remittedAt: values.remittanceStatus === "Returned" ? "" : slipStamp(values.remittanceId) || values.dateRemitted,
       onRemittance: !["", "Outstanding", "Returned"].includes(values.remittanceStatus),
@@ -186,7 +194,7 @@ export async function getEntriesForRange(from: string, to: string, mode: TodayMo
         amount, incentive: Math.max(0, round(amount - remittance)), forfeitedIncentive: number(row[43]), noIncentiveReason: reasonAt(row, saleNoIncentive),
         remittanceStatus: text(row[35]), remittanceId: text(row[36]), encodedBy: text(row[33]), encodedAt: manilaTime(text(row[34]) || text(row[1])),
         dateRemitted, recordedOn, encodedByEmployeeId: text(row[32]), remittanceAmount: remittance, fidelity: number(row[42]), penalty: number(row[38]),
-        paymentMethod: text(row[23]) || "Cash",
+        paymentMethod: text(row[23]) || "Cash", fidelityOwn: reasonAt(row, salePaid.fidelity), penaltyOwn: reasonAt(row, salePaid.penalty),
         // Same key as the remittance ledger (lib/remittance-workflow.ts), so the photo and the slip cover the same sales.
         batchId: saleBatchKey({ encodedByEmployeeId: text(row[32]), encodedAt: isoManila(text(row[34]) || text(row[1])), accountableEmployeeId: text(row[37]), branch: text(row[2]), dateRemitted }),
         details: [
@@ -198,7 +206,7 @@ export async function getEntriesForRange(from: string, to: string, mode: TodayMo
           ["MAS incentive", peso(Math.max(0, round(amount - remittance)))], ["Company share (to remit)", peso(remittance)],
           ["Forfeited incentive", number(row[43]) ? peso(number(row[43])) : ""], ["No incentive", reasonAt(row, saleNoIncentive)],
           ["Penalty", number(row[38]) ? `${peso(number(row[38]))}${text(row[39]) ? ` · ${text(row[39])}` : ""}` : ""],
-          ["Fidelity", number(row[42]) ? peso(number(row[42])) : ""],
+          ["Fidelity", number(row[42]) ? `${peso(number(row[42]))}${reasonAt(row, salePaid.fidelity) ? ` · paid by ${reasonAt(row, salePaid.fidelity)}` : ""}` : ""],
           ["Remittance status", text(row[35])], ["Remittance slip", text(row[36]) ? `${text(row[36])} · received ${slipStamp(text(row[36]))}` : ""],
           ["Notes", text(row[27])], ["Late-entry reason", text(row[44])],
           ["Recorded on", showDate(recordedOn)], ["Encoded by", `${text(row[33]) || "Not recorded"} · ${showDateTime(manilaTime(text(row[34]) || text(row[1])))}`],
@@ -219,7 +227,7 @@ export async function getEntriesForRange(from: string, to: string, mode: TodayMo
         amount, incentive: Math.max(0, round(amount - remittance)), forfeitedIncentive: number(row[38]), noIncentiveReason: reasonAt(row, collectionNoIncentive), differentIncentive: differentAt(row), differentIncentiveLabel: differentText(row),
         remittanceStatus: text(row[28]), remittanceId: text(row[29]), encodedBy: text(row[23]), encodedAt: manilaTime(text(row[24]) || text(row[20])),
         dateRemitted, recordedOn, encodedByEmployeeId: text(row[22]), remittanceAmount: remittance, fidelity: number(row[37]), penalty: number(row[35]),
-        paymentMethod: text(row[33]) || "Cash", batchId: text(row[1]),
+        paymentMethod: text(row[33]) || "Cash", batchId: text(row[1]), fidelityOwn: reasonAt(row, collectionPaid.fidelity), penaltyOwn: reasonAt(row, collectionPaid.penalty),
         details: [
           ["Collection ID", text(row[0])], ["Batch", text(row[1])], ["Member", [memberName, text(row[4])].filter(Boolean).join(" · ")],
           ["Program", programNames.get(text(row[5])) || text(row[5])], ["Branch", text(row[6])], ["MAS", text(row[7])],
@@ -229,7 +237,7 @@ export async function getEntriesForRange(from: string, to: string, mode: TodayMo
           ["Company share (to remit)", peso(remittance)], ["Incentive", peso(Math.max(0, round(amount - remittance)))],
           ["Forfeited incentive", number(row[38]) ? peso(number(row[38])) : ""], ["No incentive", reasonAt(row, collectionNoIncentive)], ["Different incentives", differentText(row).replace(/^Different incentives:? ?/, "") || (differentAt(row) ? "Yes" : "")],
           ["Penalty", number(row[35]) ? `${peso(number(row[35]))}${text(row[36]) ? ` · ${text(row[36])}` : ""}` : ""],
-          ["Fidelity", number(row[37]) ? peso(number(row[37])) : ""],
+          ["Fidelity", number(row[37]) ? `${peso(number(row[37]))}${reasonAt(row, collectionPaid.fidelity) ? ` · paid by ${reasonAt(row, collectionPaid.fidelity)}` : ""}` : ""],
           ["Payment method", [text(row[33]), text(row[34]) && `ref ${text(row[34])}`].filter(Boolean).join(" · ")],
           ["Remittance status", text(row[28])], ["Remittance slip", text(row[29]) ? `${text(row[29])} · received ${slipStamp(text(row[29]))}` : ""],
           ["Reactivation", text(row[15]) === "Yes" ? "Yes" : ""], ["Transferred", text(row[16]) === "Yes" ? "Yes" : ""],

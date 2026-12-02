@@ -39,6 +39,8 @@ import { useDeclaredNonWorkingDays } from "@/lib/use-work-calendar";
 import { AlreadySavedNote } from "@/components/already-saved-note";
 import type { AlreadySaved } from "@/lib/submission-already-saved";
 import { ControlTotalField } from "@/components/control-total-field";
+import { PaidByField } from "@/components/paid-by-field";
+import { splitParts } from "@/lib/payment-parts";
 import { PendingCashBox, usePendingCash } from "@/components/pending-cash-box";
 import { HandoverSaveBar, MarkRemittedDialog, useHandover, type HandoverTarget } from "@/components/mark-remitted-dialog";
 import { handoverCountOn } from "@/lib/handover-rules";
@@ -373,6 +375,8 @@ export function NewSalesForm({ mode = "clerk" }: { mode?: "clerk" | "mas" }) {
   const penaltyAmount = Math.max(0, Math.round((Number(penalty) || 0) * 100) / 100);
   // Fidelity for this batch: the MAS's own money handed over to save, added to the remittance. No limit; zero is allowed.
   const [fidelity, setFidelity] = useState("");
+  // Paid by for the Fidelity and penalty (owner, December 2, 2026; lib/payment-parts.ts): "" = same as the remittance.
+  const [paidBy, setPaidBy] = useState({ fidelity: "", fidelityReference: "", penalty: "", penaltyReference: "" });
   const fidelityAmount = Math.max(0, Math.round((Number(fidelity) || 0) * 100) / 100);
 
   // The unsaved form survives leaving the page (e.g. to Collections) and coming back.
@@ -465,7 +469,10 @@ export function NewSalesForm({ mode = "clerk" }: { mode?: "clerk" | "mas" }) {
   // Pending cash of this MAS the clerk already holds (owner, December 2, 2026; lib/pending-cash.ts): not counted again.
   const pending = usePendingCash({ enabled: allCash && !masMode && !handover && !returnedEdit, branch, masEmployeeId: masStaff.find((staff) => staff.fullName === mas)?.employeeId ?? "", kind: "New Sales", batchTotal: saleTotalDue });
   const cashDueAll = expectedCash(saleTotalDue, penaltyAmount);
-  const cashDue = cashDueAll === null ? null : Math.round((cashDueAll - pending.total) * 100) / 100;
+  // Fidelity or penalty paid by GCash or bank is not in the cash counted (lib/payment-parts.ts).
+  const parts = splitParts({ remittance: totalSaleRemittance ?? 0, method: paymentMethod || "Cash", reference: paymentReference, fidelity: fidelityAmount, fidelityPaidBy: handover ? "" : paidBy.fidelity, fidelityReference: paidBy.fidelityReference, penalty: penaltyAmount, penaltyPaidBy: handover ? "" : paidBy.penalty, penaltyReference: paidBy.penaltyReference },
+    (name) => paymentMethods.find((method) => method.name.toLowerCase() === name.toLowerCase())?.isCash ?? name.toLowerCase() === "cash");
+  const cashDue = cashDueAll === null ? null : Math.round((cashDueAll - pending.total - parts.nonCashExtras) * 100) / 100;
   const allowZeroCount = allCash && pending.total > 0;
   const checkedTotal = allCash ? cashDue : saleTotalDue;
   // Each sale's amount paid and net, so a short or over names its likely cause (components/control-total-field.tsx).
@@ -1109,7 +1116,7 @@ export function NewSalesForm({ mode = "clerk" }: { mode?: "clerk" | "mas" }) {
   const clearBatch = () => {
     const firstSale = emptyNewSale("", "");
     setBranch(""); setMas(""); setDateRemitted(""); setClearingId(""); setClearedDate(""); setDateRemittedReason("");
-    setSales([firstSale]); setExpandedSales({ [firstSale.id]: true }); setPenalty(""); setPenaltyNote(""); setFidelity("");
+    setSales([firstSale]); setExpandedSales({ [firstSale.id]: true }); setPenalty(""); setPenaltyNote(""); setFidelity(""); setPaidBy({ fidelity: "", fidelityReference: "", penalty: "", penaltyReference: "" });
     setShowPreview(false); setSubmissionId(""); setSaveMessage(""); setReceiptPhotos([]);
   };
   const parkBatch = () => {
@@ -1351,7 +1358,7 @@ Is this cash part of that handover?`) ? "same"
       const masEmployeeId = edit.masChoices.find((item) => item.name === mas)?.id ?? edit.personEmployeeId;
       const response = await fetch("/api/my-entries/batch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
         ids: edit.ids, masEmployeeId, branch, dateRemitted, dateRemittedReason: dateRemittedChanged ? dateRemittedReason.trim() : "", paymentMethod, paymentReference: edit.paymentReference, collectedBy: "MAS",
-        penalty: penaltyAmount, penaltyNote: penaltyAmount > 0 ? penaltyNote.trim() : "", fidelity: fidelityAmount,
+        penalty: penaltyAmount, penaltyNote: penaltyAmount > 0 ? penaltyNote.trim() : "", fidelity: fidelityAmount, fidelityPaidBy: paidBy.fidelity, fidelityReference: paidBy.fidelityReference, penaltyPaidBy: paidBy.penalty, penaltyReference: paidBy.penaltyReference,
         entries: [...sales.map((sale) => ({ id: sale.id, applicationNumber: sale.applicationNumber, orDate: sale.orDate, amount: amountPaidOf(sale), backdateReason: sale.backdateReason ?? "", doiTime: sale.doiTime ?? "",
           noIncentive: noIncentiveOn(sale), noIncentiveReason: noIncentiveOn(sale) ? (sale.noIncentiveReason ?? "").trim() : "", cashOnSpot: cashOnSpotOn(sale), sale: details(sale) })),
           ...edit.ids.filter((id) => !stays.has(id)).map((id) => ({ id, remove: true }))],
@@ -1407,7 +1414,7 @@ Is this cash part of that handover?`) ? "same"
           program: { ...blankSale.program, programId: details.programId, programCode: program?.code ?? entry.program, dateEnrolled: entry.orDate, withRegistrationFee: Boolean(program?.registrationFeeRequired), registrationAmount: program?.registrationAmount ?? 0, amountPaid: entry.amount } };
       });
       setBranch(batch.branch); setMas(batch.person); setDateRemitted(batch.dateRemitted); setClearedDate(batch.dateRemitted); setClearingId(""); setDateRemittedReason("");
-      setPaymentMethod(batch.paymentMethod); setPenalty(batch.penalty > 0 ? String(batch.penalty) : ""); setPenaltyNote(batch.penaltyNote); setFidelity(batch.fidelity > 0 ? String(batch.fidelity) : "");
+      setPaymentMethod(batch.paymentMethod); setPenalty(batch.penalty > 0 ? String(batch.penalty) : ""); setPenaltyNote(batch.penaltyNote); setFidelity(batch.fidelity > 0 ? String(batch.fidelity) : ""); setPaidBy(batch.paidBy ?? { fidelity: "", fidelityReference: "", penalty: "", penaltyReference: "" });
       setSales(cards);
       setExpandedSales(Object.fromEntries(cards.map((sale, index) => [sale.id, index === 0])));
       setReturnedEdit({ ids, branch: batch.branch, person: batch.person, personEmployeeId: batch.personEmployeeId, returnReason: batch.returnReason, encodedOn: batch.encodedOn, paymentReference: batch.paymentReference, masChoices: batch.masChoices ?? [], branchChoices: batch.branchChoices ?? [] });
@@ -1472,7 +1479,7 @@ Is this cash part of that handover?`) ? "same"
 
     // The turnover total belongs to the first save: a Returned batch is not compared with it again.
     if (!returnedEdit && handover?.closed) { setSaveMessage("This handover was already counted and closed. For more money, mark it remitted as a new handover."); return; }
-    const controlProblem = returnedEdit || handover ? "" : ((allCash && cashCountsProblem(cashCounts)) || controlTotalProblem(enteredTotal, checkedTotal, allCash, allowZeroCount)) || (allCash && pending.problem);
+    const controlProblem = returnedEdit || handover ? "" : ((allCash && cashCountsProblem(cashCounts)) || controlTotalProblem(enteredTotal, checkedTotal, allCash, allowZeroCount)) || (allCash && pending.problem) || parts.problem;
     if (controlProblem) {
       setSaveMessage(controlProblem);
       return;
@@ -1584,6 +1591,7 @@ Is this cash part of that handover?`) ? "same"
             penalty: penaltyAmount,
             penaltyNote: penaltyAmount > 0 ? penaltyNote.trim() : "",
             fidelityAmount,
+            fidelityPaidBy: paidBy.fidelity, fidelityReference: paidBy.fidelityReference, penaltyPaidBy: paidBy.penalty, penaltyReference: paidBy.penaltyReference,
             ...(allCash ? { cashCounted: cashCountTotal(cashCounts), cashCount: cleanCashCounts(cashCounts), pendingCash: pending.applied } : { controlTotal: Number(controlTotal) }),
             controlTotalNote: controlTotalNote.trim(),
             paymentReference: allCash ? "" : paymentReference.trim(),
@@ -1624,6 +1632,7 @@ Is this cash part of that handover?`) ? "same"
       setControlTotalNote("");
       setPenaltyNote("");
       setFidelity("");
+      setPaidBy({ fidelity: "", fidelityReference: "", penalty: "", penaltyReference: "" });
     } catch (error: unknown) {
       console.error(
         "New Sales save error:",
@@ -3255,6 +3264,7 @@ Is this cash part of that handover?`) ? "same"
                 <Input id="sales-penalty-note" maxLength={300} value={penaltyNote} disabled={penaltyAmount <= 0} placeholder={penaltyAmount > 0 ? "e.g. Late turnover of new sales" : "Enter a penalty amount first"} onChange={(event) => setPenaltyNote(event.target.value)} />
               </div>
             </div>
+            {penaltyAmount > 0 && !masMode && !handover && <PaidByField id="sales-penalty-paid-by" part="Penalty" value={paidBy.penalty} onChange={(value) => setPaidBy({ ...paidBy, penalty: value })} reference={paidBy.penaltyReference} onReferenceChange={(value) => setPaidBy({ ...paidBy, penaltyReference: value })} methods={paymentMethods} batchMethod={paymentMethod} />}
             <p className="text-xs text-muted-foreground">Charged to the MAS, paid from their own money, and added to this batch&apos;s New Sales remittance. Members are not charged.</p>
           </fieldset>
           <fieldset className={`space-y-2 rounded-lg border p-3 ${fidelityAmount > 0 ? "border-emerald-300 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/20" : ""}`}>
@@ -3266,6 +3276,7 @@ Is this cash part of that handover?`) ? "same"
               </div>
               <p className="text-xs text-muted-foreground">The MAS&apos;s own money for their Fidelity savings (zero is allowed); added to the remittance, incentives unchanged.</p>
             </div>
+            {fidelityAmount > 0 && !masMode && !handover && <PaidByField id="sales-fidelity-paid-by" part="Fidelity" value={paidBy.fidelity} onChange={(value) => setPaidBy({ ...paidBy, fidelity: value })} reference={paidBy.fidelityReference} onReferenceChange={(value) => setPaidBy({ ...paidBy, fidelityReference: value })} methods={paymentMethods} batchMethod={paymentMethod} />}
           </fieldset>
           </div>
           {quoteProblem && <p role="alert" className="text-sm text-destructive">{quoteProblem.error}</p>}

@@ -222,7 +222,9 @@ export async function settleHandover(input: { clearingId: string; kind: "New Sal
   if (handoverBatchMethod(lines).cash) {
     const clerk = getEncoder();
     for (const line of lines.filter((item) => !item.cash)) {
-      await addDeposit({ date: manilaNow().date, amount: line.amount, bankAccount: line.method, transferType: line.method, mas: input.mas, remarks: `${line.reference ? `Ref ${line.reference} · ` : ""}Paid by MAS with handover ${row.clearing_id}`.slice(0, 200) }, { employeeId: clerk.employeeId, name: clerk.name, branch: input.branch });
+      // Non-cash, linked to the handover (owner, December 2, 2026): bank / e-wallet received with the batches, out of the
+      // cash receipts, not a deposit of cash (lib/clerk-report.ts handoverNonCash).
+      await addDeposit({ date: manilaNow().date, amount: line.amount, bankAccount: line.method, transferType: line.method, mas: input.mas, remarks: `${line.reference ? `Ref ${line.reference} · ` : ""}Paid by MAS with handover ${row.clearing_id}`.slice(0, 200), nonCash: true }, { employeeId: clerk.employeeId, name: clerk.name, branch: input.branch }, row.clearing_id);
     }
   }
   await currentDb().update(clearings).set({ handover_closed_at: new Date().toISOString(), handover_variance_id: variance?.id ?? null }).where(eq(clearings.clearing_id, row.clearing_id));

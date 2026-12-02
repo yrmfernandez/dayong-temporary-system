@@ -2459,6 +2459,24 @@ test('new sales are remitted on their own slip, separate from collections', asyn
   assert.equal((await collectionState('COL-1')).status, 'Outstanding');
 });
 
+test('each part of a batch has its own Paid by: cash parts and one Bank Deposits record per transfer (owner, December 2, 2026)', async () => {
+  const { splitParts, paidByOf } = harness().load('lib/payment-parts.ts');
+  const isCash = (method) => method.toLowerCase() === 'cash';
+  assert.equal(paidByOf('', 'GCash'), 'GCash');
+  assert.equal(paidByOf('Cash', 'GCash'), 'Cash');
+  // A: all cash.
+  assert.deepEqual(splitParts({ remittance: 4269.5, method: 'Cash', fidelity: 100, penalty: 50 }, isCash).cashTotal, 4419.5);
+  // B: collections by GCash, Fidelity and penalty in cash.
+  const b = splitParts({ remittance: 4269.5, method: 'GCash', reference: '123', fidelity: 100, fidelityPaidBy: 'Cash', penalty: 50, penaltyPaidBy: 'Cash' }, isCash);
+  assert.deepEqual([b.cashTotal, b.transfers], [150, [{ method: 'GCash', reference: '123', amount: 4269.5, parts: ['Remittance'] }]]);
+  // C: all by GCash, one transfer.
+  assert.deepEqual(splitParts({ remittance: 4269.5, method: 'GCash', reference: '123', fidelity: 100, penalty: 50 }, isCash).transfers, [{ method: 'GCash', reference: '123', amount: 4419.5, parts: ['Remittance', 'Fidelity', 'Penalty'] }]);
+  // D: collections in cash, Fidelity by GCash with its own reference; without one it is refused.
+  const d = splitParts({ remittance: 4269.5, method: 'Cash', fidelity: 100, fidelityPaidBy: 'GCash', fidelityReference: '999', penalty: 50 }, isCash);
+  assert.deepEqual([d.cashTotal, d.nonCashExtras, d.transfers], [4319.5, 100, [{ method: 'GCash', reference: '999', amount: 100, parts: ['Fidelity'] }]]);
+  assert.match(splitParts({ remittance: 10, method: 'Cash', fidelity: 100, fidelityPaidBy: 'GCash' }, isCash).problem, /Enter the GCash reference no\. of the fidelity/);
+});
+
 test('a short or over names its likely cause: Fidelity, penalty, months paid, incentives, centavos (owner, December 2, 2026)', async () => {
   const h = harness();
   const controls = h.load('lib/entry-controls.ts');
@@ -2551,6 +2569,20 @@ test('a Cash batch takes the cash counted instead of the control total, with the
   assert.equal(pendingSaved.status, 200, JSON.stringify(await pendingSaved.clone().json()));
   assert.equal((await query('select count(*)::int as n from turnover_variances'))[0].n, 1, '50 counted + 150 pending matches the 200');
   assert.deepEqual(await query("select pending_id, amount::float8 as amount from pending_cash_uses"), [{ pending_id: 'PND-T1', amount: 150 }]);
+
+  // Fidelity by GCash on a cash batch (owner, December 2, 2026): not in the cash counted; its own Bank Deposits record.
+  h.rows['Remittance Methods'] = [[], ['PMT-CASH', 'Cash', true, false, 'active'], ['PMT-GCASH', 'GCash', false, true, 'active']];
+  await h.sync();
+  await query(`insert into employees (employee_id, full_name) values ('${clerk}', 'Clerk') on conflict do nothing`);
+  const gcashFidelity = { ...withPending, cashCount: { 100: 2 }, fidelityAmount: 40, fidelityPaidBy: 'GCash', sales: [sale('APP-24')] };
+  assert.match((await (await sales.POST(request(gcashFidelity))).json()).message, /Enter the GCash reference no\. of the fidelity/);
+  const paidSaved = await sales.POST(request({ ...gcashFidelity, fidelityReference: 'G-7788' }));
+  assert.equal(paidSaved.status, 200, JSON.stringify(await paidSaved.clone().json()));
+  assert.equal((await query('select count(*)::int as n from turnover_variances'))[0].n, 1, '200 counted matches: the 40 Fidelity came by GCash');
+  assert.deepEqual(await query(`select fidelity_paid_by, fidelity_reference from sales where application_no = 'APP-24'`), [{ fidelity_paid_by: 'GCash', fidelity_reference: 'G-7788' }]);
+  const [transfer] = await query(`select amount::float8 as amount, transfer_type, non_cash, remarks from bank_deposits where remarks like '%G-7788%'`);
+  assert.deepEqual([transfer.amount, transfer.transfer_type, transfer.non_cash], [40, 'GCash', true]);
+  assert.match(transfer.remarks, /\(Fidelity\)$/);
 });
 
 test('New Sales Fidelity is the MAS own money: incentives stay whole and the remittance expects it', async () => {
@@ -3659,7 +3691,7 @@ test('an Entry Clerk report counts only what that clerk encoded, grouped like th
   assert.equal(report.summaryLabel, '3RD WEEKLY REPORT');
   assert.deepEqual(report.collection.rows.map((row) => [row.label, row.accounts, row.gross, row.incentives, row.net, row.fidelity, row.penalty]), [['Jun 15, 2026', 1, 350, 50, 300, 20, 0], ['Jun 16, 2026', 1, 700, 100, 600, 0, 50]], 'by date; the other clerk\'s COL-3 is not counted');
   assert.deepEqual([report.newSales.total.accounts, report.newSales.total.gross, report.newSales.total.incentives], [1, 500, 50]);
-  assert.deepEqual(report.cash, { cashBeg: 0, cashBegEdit: null, salesNet: 450, collectionNet: 900, fidelity: 20, penalty: 50, turnoverShortOver: 0, turnoverSettled: 0, wholeAmountAdded: 0, pendingCash: 0, pendingTyped: 0, totalCashIn: 1420, carries: false, carriedFrom: [], openingMissing: false, nonCashNet: 0, nonCashRecorded: 0, fidelityNonCash: 0, penaltyNonCash: 0, totalNet: 1350, expenses: 100, forwardedToBank: 0, turnedOverToFinance: 0, totalCashOut: 100, remainingCashOnHand: 1320, totals: 1420 }, 'the penalty is cash in');
+  assert.deepEqual(report.cash, { cashBeg: 0, cashBegEdit: null, salesNet: 450, collectionNet: 900, fidelity: 20, penalty: 50, turnoverShortOver: 0, turnoverSettled: 0, wholeAmountAdded: 0, pendingCash: 0, pendingTyped: 0, pendingReceived: 0, pendingEncoded: 0, pendingClosed: 0, pendingStill: 0, totalCashIn: 1420, carries: false, carriedFrom: [], openingMissing: false, nonCashNet: 0, nonCashRecorded: 0, fidelityNonCash: 0, penaltyNonCash: 0, handoverNonCash: 0, totalNet: 1350, expenses: 100, forwardedToBank: 0, turnedOverToFinance: 0, totalCashOut: 100, remainingCashOnHand: 1320, totals: 1420 }, 'the penalty is cash in');
   assert.deepEqual(report.masSummary.rows.map((row) => [row.name, row.sales.accounts, row.collections.accounts, row.collections.gross]), [['Maria', 1, 2, 1050]]);
   // Cash Beg is typed case by case (owner, October 13, 2026): the next week does not carry what was left.
   const next = await buildClerkReport('weekly', '2026-06-24', { employeeId: 'DPE-7', name: 'Clerk' });
@@ -3769,6 +3801,13 @@ test('from December 1, 2026 the cash is carried from a confirmed cash count: dai
   assert.deepEqual(listed.counts.filter((item) => item.status === 'Pending').map((item) => [item.id, item.amount, item.expected]), [[third.id, 2000, 2250]], 'expected from the Dec 3 count');
   const rejected = await countsRoute.PATCH(request({ id: third.id, decision: 'reject', note: 'Count again with the branch head' }));
   assert.equal(rejected.status, 200, JSON.stringify(await rejected.clone().json()));
+  // Paid by (owner, December 2, 2026): the GCash batch's Fidelity handed in cash is cash; the penalty stays GCash.
+  await query(`update collections set fidelity_paid_by = 'Cash' where collection_id = 'COL-2'`);
+  const paidDay1 = await report('daily', '2026-12-01');
+  assert.deepEqual([paidDay1.cash.fidelity, paidDay1.cash.fidelityNonCash, paidDay1.cash.penaltyNonCash, paidDay1.cash.nonCashNet, paidDay1.cash.remainingCashOnHand], [30, 0, 10, 460, 1550]);
+  assert.equal(paidDay1.fidelityReceived[0].status, 'With the batch');
+  assert.equal((await report('daily', '2026-12-02')).cash.cashBeg, 1430, 'the cash Fidelity is carried');
+  await query(`update collections set fidelity_paid_by = null where collection_id = 'COL-2'`);
   // A non-cash record cannot be dated before December 1.
   await assert.rejects(() => runAsSystem(() => h.load('lib/clerk-cash.ts').addDeposit({ date: '2026-11-30', amount: 10, bankAccount: 'GCash', transferType: 'GCash', remarks: 'Ref 1111111', nonCash: true }, { employeeId: 'DPE-7', name: 'Clerk', branch: 'AGDAO' })), /before 2026-12-01/);
 });
@@ -3816,19 +3855,20 @@ test('pending cash per MAS: in the cash on hand until encoded, in parts or with 
   await assert.rejects(() => sys(() => pendingCash.editPendingCash(id, { masEmployeeId: 'MAS-1', masName: 'Maria', amount: 2500 }, by)), /already encoded or closed/);
   // Dec 3: opening without the pending cash; the entries bring in 3,200; 350 still pending.
   const day3 = await report('daily', '2026-12-03');
-  assert.deepEqual([day3.cash.cashBeg, day3.cash.collectionNet, day3.cash.pendingCash, day3.cash.remainingCashOnHand], [1000, 3200, 350, 4550], 'cash held: 1,000 + 2,350 + 1,200 new');
+  // As cash flow (owner, December 2, 2026): the opening holds the 2,350; the 2,000 encoded is taken off as the entries bring it in.
+  assert.deepEqual([day3.cash.cashBeg, day3.cash.collectionNet, day3.cash.pendingEncoded, day3.cash.pendingCash, day3.cash.pendingStill, day3.cash.remainingCashOnHand], [3350, 3200, 2000, -2000, 350, 4550], 'cash held: 1,000 + 2,350 + 1,200 new');
   assert.equal(day3.pending[0].status, 'Partly encoded');
   // Dec 4: the last 350; the line is Encoded and nothing is pending.
   await sys(() => pendingCash.applyPendingCash({ employeeId: 'DPE-7', branch: 'AGDAO', masEmployeeId: 'MAS-1', batch: 'Collections', entryIds: ['COL-4'], batchTotal: 350, applied: [{ id, amount: 350 }], today: '2026-12-04' }));
   const day4 = await report('daily', '2026-12-04');
-  assert.deepEqual([day4.cash.cashBeg, day4.cash.pendingCash, day4.cash.remainingCashOnHand], [4200, 0, 4550]);
+  assert.deepEqual([day4.cash.cashBeg, day4.cash.pendingCash, day4.cash.pendingStill, day4.cash.remainingCashOnHand], [4550, -350, 0, 4550]);
   assert.equal(day4.pending[0].status, 'Encoded');
   assert.equal((await report('weekly', '2026-12-02')).cash.remainingCashOnHand, 4550, 'the week ends on the same cash');
-  // A count on Dec 3 holds the 2,350 still pending then: it is taken out of the carry.
+  // A count on Dec 3 holds the 2,350 still pending then: the carry starts from it as counted.
   const counted = await sys(() => recordCashCount(clerk, { branch: 'AGDAO', date: '2026-12-03', amount: 3350 }, '2026-12-05'));
   await sys(() => decideCashCount(counted.id, 'confirm', '', { employeeId: 'FIN-1', name: 'Finance', isAdmin: false }));
   const recounted = await report('daily', '2026-12-03');
-  assert.deepEqual([recounted.cash.cashBeg, recounted.cash.remainingCashOnHand], [1000, 4550]);
+  assert.deepEqual([recounted.cash.cashBeg, recounted.cash.remainingCashOnHand], [3350, 4550]);
 
   // The rest that will not be encoded is closed: it leaves the cash on hand of the day closed.
   const other = await sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-1', masName: 'Maria', amount: 500, kind: 'Both', date: '2026-12-04' }, clerk, '2026-12-05'));
@@ -3836,7 +3876,7 @@ test('pending cash per MAS: in the cash on hand until encoded, in parts or with 
   await assert.rejects(() => sys(() => pendingCash.closePendingCash(other.id, { kind: 'Lost', reason: 'x' }, by, '2026-12-05')), /Choose what happened/);
   await sys(() => pendingCash.closePendingCash(other.id, { kind: 'Returned to the MAS', reason: 'Payment cancelled' }, by, '2026-12-05'));
   const day5 = await report('daily', '2026-12-05');
-  assert.deepEqual([day5.cash.cashBeg, day5.cash.pendingCash, day5.cash.remainingCashOnHand], [4550, 0, 4550]);
+  assert.deepEqual([day5.cash.cashBeg, day5.cash.pendingClosed, day5.cash.pendingCash, day5.cash.remainingCashOnHand], [5050, 500, -500, 4550]);
   assert.equal(day5.pending.find((line) => line.id === other.id).status, 'Closed');
   // Void only while untouched; entries deleted give their pending cash back.
   const typo = await sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-1', masName: 'Maria', amount: 50, date: '2026-12-05' }, clerk, '2026-12-05'));
@@ -3855,7 +3895,15 @@ test('pending cash per MAS: in the cash on hand until encoded, in parts or with 
   await assert.rejects(() => sys(() => pendingCash.linkPendingToBatch(late.id, { batchKey: 'CBT-COL-3', amount: 400 }, by)), /Only ₱300\.00/);
   const linked = await sys(() => pendingCash.linkPendingToBatch(late.id, { batchKey: 'CBT-COL-3' }, by));
   assert.deepEqual([linked.amount, linked.encodedOn, linked.left], [300, '2026-12-03', 0]);
-  assert.equal((await report('daily', '2026-12-03')).cash.pendingCash, 350, 'encoded the day received: not pending at its end');
+  assert.equal((await report('daily', '2026-12-03')).cash.pendingStill, 350, 'encoded the day received: not pending at its end');
+  // Without a confirmed count (CABALLERO, JENNY, December 2, 2026): received one day, encoded the next, counted once.
+  const noCount = { employeeId: 'DPE-9', name: 'Other', branch: 'AGDAO' };
+  await query(`update collections set encoded_by_employee_id = 'DPE-9' where collection_id = 'COL-4'`);
+  const held = await sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-1', masName: 'Maria', amount: 350, date: '2026-12-03' }, noCount, '2026-12-05'));
+  await sys(() => pendingCash.applyPendingCash({ employeeId: 'DPE-9', branch: 'AGDAO', masEmployeeId: 'MAS-1', batch: 'Collections', entryIds: ['COL-4'], batchTotal: 350, applied: [{ id: held.id, amount: 350 }], today: '2026-12-04' }));
+  const [other3, other4] = [await buildClerkReport('daily', '2026-12-03', noCount, 'AGDAO'), await buildClerkReport('daily', '2026-12-04', noCount, 'AGDAO')];
+  assert.deepEqual([other3.cash.openingMissing, other3.cash.remainingCashOnHand, other4.cash.cashBeg, other4.cash.collectionNet, other4.cash.remainingCashOnHand], [true, 350, 0, 350, 0], 'the next day nets to nothing');
+  await query(`update collections set encoded_by_employee_id = 'DPE-7' where collection_id = 'COL-4'`);
   await sys(() => pendingCash.releasePendingUses(['COL-4']));
   assert.equal((await pendingCash.openPendingFor('DPE-7', 'AGDAO', 'MAS-1', 'Collections'))[0].left, 350, 'COL-4 deleted: its 350 is pending again');
 });
@@ -7417,8 +7465,9 @@ test('Mark remitted from December 1: one handover with method lines and count, t
     const [variance] = await query('select control_total::float8 as control, system_total::float8 as system, difference::float8 as difference, note from turnover_variances');
     assert.deepEqual([variance.control, variance.system, variance.difference], [270, 280, -10]);
     assert.match(variance.note, /^Handover CLR-.*: received ₱270\.00 \(Cash ₱200\.00 \(₱100×2\) · GCash ₱70\.00 ref 9876543\) for Collections, expected ₱280\.00: MAS to pay Monday$/);
-    // The GCash part is money forwarded to the bank, so cash on hand is the ₱200 counted.
-    assert.deepEqual(await query('select amount::float8 as amount, transfer_type, non_cash, mas from bank_deposits'), [{ amount: 70, transfer_type: 'GCash', non_cash: false, mas: 'Col One' }]);
+    // The GCash part came with the batch, not as cash (owner, December 2, 2026): non-cash, linked to the handover, taken
+    // out of the cash receipts (not a bank deposit), so cash on hand is the ₱200 counted.
+    assert.deepEqual(await query('select amount::float8 as amount, transfer_type, non_cash, mas, handover_clearing_id = $1 as linked from bank_deposits', [clearing.clearing_id]), [{ amount: 70, transfer_type: 'GCash', non_cash: true, mas: 'Col One', linked: true }]);
     const [closed] = await query('select handover_closed_at is not null as closed, handover_variance_id from clearings');
     assert.equal(closed.closed, true);
     assert.equal(closed.handover_variance_id, saved.body.varianceId);

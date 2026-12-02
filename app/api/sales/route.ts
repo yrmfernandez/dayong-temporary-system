@@ -1,11 +1,12 @@
 import { cashMethodNames, isCashMethod } from "@/lib/entry-batches";
+import { batchPaidBy, getPaymentMethods } from "@/lib/remittance-methods";
 import { applyPendingCash, pendingCashAsked } from "@/lib/pending-cash";
 import { refuseOnDayOff } from "@/lib/day-off";
 import { clearedEmployee, clearingProblem, dateRemittedReasonProblem, pickedClearingProblem, waitingBatchProblem } from "@/lib/clearing";
 import { submitCashAfterSave } from "@/lib/remittance-workflow";
 import { userWithPageAccess } from "@/lib/auth-server";
 import { cashOnSpotProblem, fixedNewSaleAmount } from "@/lib/program-amount-lock";
-import { cashCountControlTotal, cashCountNote, cashCountsProblem, cashCountTotal, type CashCounts, checkBackdate, controlTotalProblem, DOI_TIME_MESSAGE, expectedCash, INCOMPLETE_APPLICATION_MESSAGE, isDoiTime, isIncompleteApplicationNumber, lateCheckDay, lateEntryReason, paymentReferenceProblem } from "@/lib/entry-controls";
+import { cashCountNote, cashCountsProblem, cashCountTotal, type CashCounts, checkBackdate, controlTotalProblem, DOI_TIME_MESSAGE, expectedCash, INCOMPLETE_APPLICATION_MESSAGE, isDoiTime, isIncompleteApplicationNumber, lateCheckDay, lateEntryReason, paymentReferenceProblem } from "@/lib/entry-controls";
 import { recordBatchTransfer } from "@/lib/clerk-cash";
 import { blockingDateProblem } from "@/lib/date-checks";
 import { loadWorkCalendar } from "@/lib/work-calendar";
@@ -21,7 +22,8 @@ import { addBeneficiaries, addMember, addMemberProgram, addSale, findMemberByNum
 import { getEmployees } from "@/lib/employees";
 import { ageRestrictionError } from "@/lib/program-age";
 
-import { inTransaction, isUniqueViolation } from "@/lib/db";
+import { currentDb, inTransaction, isUniqueViolation, schema } from "@/lib/db";
+import { eq } from "drizzle-orm";
 import { recordTurnoverVariance, TURNOVER_NOTE_MAX, varianceLabel } from "@/lib/turnover-variance";
 import { handoverForSave, settleHandover } from "@/lib/mas-handover";
 import { calculateSaleIncentive, noIncentiveReasonOf, tiersForBranch, withoutIncentive } from "@/lib/remittance";
@@ -680,10 +682,17 @@ async function saveSales(request: Request, user: SessionUser) {
     // Pending cash of this MAS the clerk already holds (owner, December 2, 2026; lib/pending-cash.ts): that part of the
     // batch is not counted again, so the cash counted is compared with the rest. Checked and linked in the save below.
     const pendingAsked = cashCount ? pendingCashAsked((body as { pendingCash?: unknown }).pendingCash) : 0;
-    const expectedNow = (toCents(expectedCash(totalRemittance, penalty) ?? 0) - toCents(pendingAsked)) / 100;
+    // Paid by for the Fidelity and penalty (owner, December 2, 2026; lib/payment-parts.ts).
+    const batchMethodName = transferMethod || String(body.sales[0]?.paymentMethod ?? "").trim() || "Cash";
+    const batchMethod = (await getPaymentMethods()).find((item) => item.name.toLowerCase() === batchMethodName.toLowerCase()) ?? { id: "", name: batchMethodName, isCash: !transferMethod, requiresReference: false, status: "active" as const };
+    let paidBy: Awaited<ReturnType<typeof batchPaidBy>>;
+    try { paidBy = await batchPaidBy(body as unknown as Record<string, unknown>, { method: batchMethod, reference: paymentReference, remittance: (toCents(totalRemittance) - toCents(fidelity)) / 100, fidelity, penalty, handover: Boolean(handover) }); }
+    catch (error) { return NextResponse.json({ success: false, message: error instanceof Error ? error.message : "Check how the Fidelity and penalty were paid." }, { status: 400 }); }
+    // A cash batch counts only its cash parts: Fidelity or penalty paid by GCash or bank is not in the cash.
+    const expectedNow = (toCents(expectedCash(totalRemittance, penalty) ?? 0) - toCents(pendingAsked) - toCents(paidBy.split.nonCashExtras)) / 100;
     const controlProblem = handover ? "" : cashCount ? controlTotalProblem(counted, expectedNow, true, pendingAsked > 0) : controlTotalProblem(body.controlTotal, totalRemittance);
     if (controlProblem) return NextResponse.json({ success: false, message: controlProblem }, { status: 400 });
-    const controlTotal = cashCount ? (toCents(cashCountControlTotal(counted || 0, penalty)) + toCents(pendingAsked)) / 100 : Math.round(Number(body.controlTotal) * 100) / 100;
+    const controlTotal = cashCount ? (toCents(totalRemittance) + toCents(counted || 0) - toCents(expectedNow)) / 100 : Math.round(Number(body.controlTotal) * 100) / 100;
     const typedNote = typeof body.controlTotalNote === "string" ? body.controlTotalNote.trim() : "";
     const controlNote = cashCount ? cashCountNote(counted || 0, penalty, typedNote, body.cashCount) : typedNote;
     if (controlNote.length > TURNOVER_NOTE_MAX) return NextResponse.json({ success: false, message: `The turnover note must be ${TURNOVER_NOTE_MAX} characters or fewer.` }, { status: 400 });
@@ -920,7 +929,8 @@ async function saveSales(request: Request, user: SessionUser) {
       }
       // submissionCount: the sales on the batch when the clerk opened it; the MAS may have added more today since.
       if (submissionId) await markSubmissionSaved(submissionId, savedSales.map((saved) => saved.saleId), submissionBranch, body.submissionCount);
-      if (transferMethod) await recordBatchTransfer({ kind: "New Sales", branch: body.branch.trim(), mas: body.mas.trim(), method: transferMethod, reference: paymentReference, amount: (toCents(totalRemittance) + toCents(penalty)) / 100, entryIds: savedSales.map((saved) => saved.saleId) });
+      if (savedSales[0] && (paidBy.fidelityPaidBy || paidBy.penaltyPaidBy)) await currentDb().update(schema.sales).set({ fidelity_paid_by: paidBy.fidelityPaidBy || null, fidelity_reference: paidBy.fidelityReference || null, penalty_paid_by: paidBy.penaltyPaidBy || null, penalty_reference: paidBy.penaltyReference || null }).where(eq(schema.sales.sale_id, savedSales[0].saleId));
+      if (!handover) for (const transfer of paidBy.split.transfers) await recordBatchTransfer({ kind: "New Sales", branch: body.branch.trim(), mas: body.mas.trim(), method: transfer.method, reference: transfer.reference, amount: transfer.amount, entryIds: savedSales.map((saved) => saved.saleId), parts: transfer.parts });
       if (handover) {
         settled = await settleHandover({ clearingId, kind: "New Sales", entryIds: savedSales.map((saved) => saved.saleId), branch: body.branch.trim(), mas: body.mas.trim(), accountableEmployeeId: selectedStaff.id, dateRemitted: body.dateRemitted.trim(), batchTotal: totalRemittance });
         variance = settled?.variance ?? null;

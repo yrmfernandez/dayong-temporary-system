@@ -758,7 +758,14 @@ export async function editRemittance(remittanceId: string, input: { actualAmount
  * the clerk received (the report's Fidelity Bond line); an approver approves it in Remittances, and then it counts in
  * the MAS's Fidelity savings (lib/fidelity.ts reads approved slips' Fidelity). Until then the clerk may edit or void it.
  */
-export async function createFidelitySlip(input: { masEmployeeId: string; masName: string; branch: string; amount: number; date: string; remarks?: string }) {
+/** Paid by on a Fidelity entry (owner, December 2, 2026): blank = cash; a non-cash method needs its reference no. */
+function fidelitySlipPaidBy(input: { paidBy?: string; reference?: string }) {
+  const paidBy = text(input.paidBy), reference = text(input.reference).slice(0, 100);
+  if (paidBy && paidBy.toLowerCase() !== "cash" && !reference) throw new Error(`Enter the ${paidBy} reference no. of the Fidelity.`);
+  return { fidelity_paid_by: paidBy && paidBy.toLowerCase() !== "cash" ? paidBy : null, fidelity_reference: paidBy && paidBy.toLowerCase() !== "cash" ? reference : null };
+}
+
+export async function createFidelitySlip(input: { masEmployeeId: string; masName: string; branch: string; amount: number; date: string; remarks?: string; paidBy?: string; reference?: string }) {
   const actor = getEncoder();
   const amount = Math.round(Number(input.amount) * 100) / 100;
   if (!text(input.masEmployeeId) || !text(input.masName)) throw new Error("Choose the MAS whose Fidelity this is.");
@@ -771,7 +778,7 @@ export async function createFidelitySlip(input: { masEmployeeId: string; masName
     remittance_id: id, branch: text(input.branch), mas: text(input.masName), date_remitted: input.date, status: "Pending Approval", created_at: timestamp,
     encoded_by_user_id: actor.userId, encoded_by_employee_id: actor.employeeId, encoded_by_name: actor.name, encoded_at: timestamp,
     gross_collection: amount, total_remittance: amount, difference: 0, accountable_employee_id: text(input.masEmployeeId), accountable_role: "MAS", collection_count: 0,
-    received_by_employee_id: actor.employeeId, received_by_name: actor.name, remarks: text(input.remarks).slice(0, 300) || "Fidelity handed in after encoding", fidelity_amount: amount, remittance_type: "Fidelity",
+    received_by_employee_id: actor.employeeId, received_by_name: actor.name, remarks: text(input.remarks).slice(0, 300) || "Fidelity handed in after encoding", fidelity_amount: amount, remittance_type: "Fidelity", ...fidelitySlipPaidBy(input),
   });
   return { id };
 }
@@ -785,7 +792,7 @@ async function openFidelitySlip(id: string, by: { employeeId: string; isAdmin: b
   return slip;
 }
 
-export async function editFidelitySlip(id: string, input: { masEmployeeId: string; masName: string; amount: number; date: string; remarks?: string }, by: { employeeId: string; isAdmin: boolean }) {
+export async function editFidelitySlip(id: string, input: { masEmployeeId: string; masName: string; amount: number; date: string; remarks?: string; paidBy?: string; reference?: string }, by: { employeeId: string; isAdmin: boolean }) {
   getEncoder();
   const slip = await openFidelitySlip(id, by);
   const amount = Math.round(Number(input.amount) * 100) / 100;
@@ -795,7 +802,7 @@ export async function editFidelitySlip(id: string, input: { masEmployeeId: strin
   await inTransaction(async (tx) => {
     const current = await lockSlip(tx, slip.id);
     if (!["Pending Approval", "Discrepancy"].includes(current.status)) throw new Error(`This Fidelity entry is ${current.status} and can no longer be changed.`);
-    await tx.update(schema.remittances).set({ mas: text(input.masName), date_remitted: input.date, gross_collection: amount, total_remittance: amount, difference: 0, accountable_employee_id: text(input.masEmployeeId), remarks: text(input.remarks).slice(0, 300) || slip.remarks, fidelity_amount: amount })
+    await tx.update(schema.remittances).set({ mas: text(input.masName), date_remitted: input.date, gross_collection: amount, total_remittance: amount, difference: 0, accountable_employee_id: text(input.masEmployeeId), remarks: text(input.remarks).slice(0, 300) || slip.remarks, fidelity_amount: amount, ...fidelitySlipPaidBy(input) })
       .where(eq(schema.remittances.remittance_id, slip.id));
   });
 }

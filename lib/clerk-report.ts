@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 
 import { getCashBegEdits, getDeposits, getReportNotes, type BankDeposit } from "@/lib/clerk-cash";
-import { pendingLeft, pendingLines, type PendingLine } from "@/lib/pending-cash";
+import { pendingFlow, pendingLeft, pendingLines, type PendingLine } from "@/lib/pending-cash";
 import { getDb } from "@/lib/db";
 import { periodSpan, type AuditPeriod } from "@/lib/daily-audit";
 import type { ReportSpan } from "@/lib/report-periods";
@@ -14,7 +14,7 @@ import { formatDate as showDate } from "@/lib/date-format";
 import { clerkTurnover } from "@/lib/turnover-variance";
 import { isFinanceTurnover } from "@/lib/cash-turnover";
 import { CARRY_START, confirmedCountsOn, dayBefore, entryCashByDay, type CashCount } from "@/lib/cash-position";
-import { cashMethodNames } from "@/lib/entry-batches";
+import { cashMethodNames, isCashMethod } from "@/lib/entry-batches";
 import { weekOfMonth } from "@/lib/report-week";
 
 /**
@@ -142,10 +142,10 @@ async function clerkExpenses(employeeId: string, to: string) {
  */
 /** Fidelity slips the clerk recorded (Fidelity handed in after encoding; lib/remittance-workflow.ts createFidelitySlip), not voided or rejected. */
 async function clerkFidelitySlips(employeeId: string, from: string, to: string) {
-  const result = await getDb().execute(sql`select remittance_id as id, branch, mas as "masName", accountable_employee_id as "masEmployeeId", date_remitted::text as date, coalesce(fidelity_amount, 0)::float8 as amount, status, coalesce(remarks, '') as remarks
+  const result = await getDb().execute(sql`select remittance_id as id, branch, mas as "masName", accountable_employee_id as "masEmployeeId", date_remitted::text as date, coalesce(fidelity_amount, 0)::float8 as amount, status, coalesce(remarks, '') as remarks, coalesce(fidelity_paid_by, '') as "paidBy", coalesce(fidelity_reference, '') as reference
     from remittances where remittance_type = 'Fidelity' and coalesce(received_by_employee_id, encoded_by_employee_id) = ${employeeId} and status not in ('Voided', 'Rejected')
       and date_remitted between ${from}::date and ${to}::date order by date_remitted, remittance_id`);
-  return (Array.isArray(result) ? result : (result as { rows?: unknown[] }).rows ?? []) as Array<{ id: string; branch: string; masName: string; masEmployeeId: string; date: string; amount: number; status: string; remarks: string }>;
+  return (Array.isArray(result) ? result : (result as { rows?: unknown[] }).rows ?? []) as Array<{ id: string; branch: string; masName: string; masEmployeeId: string; date: string; amount: number; status: string; remarks: string; paidBy: string; reference: string }>;
 }
 
 /**
@@ -161,24 +161,25 @@ export async function cashHeldAtStart(employeeId: string, branch: string, start:
   if (!used.length) return null;
   const to = dayBefore(start), from = used.map((count) => count.date).sort()[0];
   const [cashNames, expenses, deposits] = await Promise.all([cashMethodNames(), loaded?.expenses ?? clerkExpenses(employeeId, to), loaded?.deposits ?? getDeposits(employeeId, to)]);
-  // A count holds the pending cash still not encoded then (lib/pending-cash.ts): it is taken out, as the entries bring it
-  // in when they are encoded (owner, December 2, 2026). Each count's own day: lines as of the day before it.
-  const heldAtCount = new Map(await Promise.all(used.map(async (count) => [count.id, pendingLeft(await pendingLines(employeeId, dayBefore(count.date), count.branch))] as const)));
+  // Pending cash per MAS as cash flow (lib/pending-cash.ts pendingFlow): in when received, off when encoded or closed.
+  const pendingSince = await pendingLines(employeeId, to);
   const [entries, slips, turnover] = from <= to
     ? await Promise.all([entryCashByDay(employeeId, from, to, cashNames), clerkFidelitySlips(employeeId, from, to), clerkTurnover(employeeId, from, to)])
     : [[], [], null];
   const total = used.reduce((sum, count) => {
     const mine = (value: string) => key(value) === key(count.branch), within = (day: string) => day >= count.date && day <= to;
     const cashIn = entries.filter((row) => mine(row.branch) && within(row.day)).reduce((acc, row) => acc + row.cashNet + row.fidelity + row.penalty, 0)
-      + slips.filter((item) => mine(item.branch) && within(item.date)).reduce((acc, item) => acc + (Number(item.amount) || 0), 0)
+      + slips.filter((item) => mine(item.branch) && within(item.date) && isCashMethod(item.paidBy || "Cash", cashNames)).reduce((acc, item) => acc + (Number(item.amount) || 0), 0)
       + (turnover?.encoded ?? []).filter((item) => mine(item.branch) && within(manilaDateOf(item.encodedAt))).reduce((acc, item) => acc + item.cashEffect, 0)
       + (turnover?.settled ?? []).filter((item) => mine(item.branch) && within(item.settledOn)).reduce((acc, item) => acc + item.settledCash, 0)
       + deposits.filter((item) => !item.nonCash && mine(item.branch) && within(item.date)).reduce((acc, item) => acc + item.wholeAmountAdded, 0);
-    const cashOut = expenses.filter((item) => mine(item.branch) && within(item.recordedOn)).reduce((acc, item) => acc + item.amount, 0)
+    // GCash / bank lines of a cash handover came with the batch, not as cash (owner, December 2, 2026).
+    const handoverLines = deposits.filter((item) => item.handoverClearingId && mine(item.branch) && within(item.date)).reduce((acc, item) => acc + item.amount, 0);
+    const cashOut = handoverLines + expenses.filter((item) => mine(item.branch) && within(item.recordedOn)).reduce((acc, item) => acc + item.amount, 0)
       + deposits.filter((item) => !item.nonCash && mine(item.branch) && within(item.date)).reduce((acc, item) => acc + item.amount, 0);
-    return sum + count.amount - (heldAtCount.get(count.id) ?? 0) + cashIn - cashOut;
+    return sum + count.amount + cashIn + pendingFlow(pendingSince, within, count.branch).net - cashOut;
   }, 0);
-  return { amount: round(total), counts: used, pendingAtCounts: round([...heldAtCount.values()].reduce((sum, value) => sum + value, 0)) };
+  return { amount: round(total), counts: used };
 }
 
 /**
@@ -208,8 +209,11 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
   // A deposit belongs to the report it was entered on: its date is that report's day (owner, October 23, 2026).
   const deposits = depositsAll.filter((item) => inPeriod(item.date) && sameBranch(item.branch));
   // Fidelity handed in after encoding (its own slips): cash received, so it is in the Fidelity Bond line.
-  const fidelitySlips = fidelityAll.filter((item) => sameBranch(item.branch)).map((item) => ({ ...item, amount: Number(item.amount) || 0 }));
-  const fidelityLater = round(fidelitySlips.reduce((total, item) => total + item.amount, 0));
+  // Paid by on a Fidelity entry handed in later (owner, December 2, 2026): cash unless a non-cash method was chosen.
+  const cashNamesNow = await cashMethodNames();
+  const fidelitySlips = fidelityAll.filter((item) => sameBranch(item.branch)).map((item) => ({ ...item, amount: Number(item.amount) || 0, paidBy: item.paidBy || "Cash", cash: isCashMethod(item.paidBy || "Cash", cashNamesNow) }));
+  const fidelityLater = round(fidelitySlips.filter((item) => item.cash).reduce((total, item) => total + item.amount, 0));
+  const fidelityLaterNonCash = round(fidelitySlips.filter((item) => !item.cash).reduce((total, item) => total + item.amount, 0));
   // Branches whose report for the period has anything (entries, expenses, deposits, Fidelity slips): Audits list only
   // these (owner, October 19, 2026: an empty branch report is not shown).
   const activeBranches = [...new Map([...encoded.map((entry) => entry.branch), ...expensesAll.filter((item) => inPeriod(item.recordedOn)).map((item) => item.branch), ...depositsAll.filter((item) => inPeriod(item.date)).map((item) => item.branch), ...fidelityAll.map((item) => item.branch)]
@@ -246,7 +250,10 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
   const pendingAll: PendingLine[] = carries ? await pendingLines(clerk.employeeId, end, branch) : [];
   const touchedInPeriod = (line: PendingLine) => inPeriod(line.receivedOn) || line.left > 0 || line.uses.some((use) => inPeriod(use.appliedOn)) || inPeriod(line.closedOn);
   const pendingList = pendingAll.filter(touchedInPeriod);
-  const pendingCash = round(notes.pendingCash + pendingLeft(pendingAll));
+  // As cash flow: received in the period in, encoded or closed in the period off (pendingFlow). A typed amount still counts.
+  const pendingMoves = pendingFlow(pendingAll, inPeriod);
+  const pendingCash = round(notes.pendingCash + pendingMoves.net);
+  const pendingStill = pendingLeft(pendingAll);
   const cashBeg = carried ? carried.amount : typedCashBeg ? round(typedCashBeg.amount) : 0;
   // From CARRY_START bank and e-wallet payments are money already in the bank, not cash: on their own line, out of Cash In.
   const netOf = (list: DayEntry[]) => round(list.reduce((total, entry) => total + entry.amount - entry.incentive, 0));
@@ -255,14 +262,18 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
    * Fidelity and penalty with a bank or e-wallet batch come with the transfer, not as cash (owner, December 2, 2026): out
    * of the Fidelity Bond and Penalty lines, into Bank / e-wallet receipts. Fidelity handed in later (slips) is cash.
    */
-  const nonCashEntries = entries.filter(nonCashEntry), cashEntries = entries.filter((entry) => !nonCashEntry(entry));
-  const totalOf = (list: DayEntry[], field: "fidelity" | "penalty") => round(list.reduce((total, entry) => total + entry[field], 0));
-  const fidelityNonCash = totalOf(nonCashEntries, "fidelity"), penaltyNonCash = totalOf(nonCashEntries, "penalty");
+  // Each part by its own Paid by (lib/payment-parts.ts, approved mockup): blank = the remittance method.
+  const nonCashEntries = entries.filter(nonCashEntry);
+  const afterCarry = (entry: DayEntry) => entry.encodedAt.slice(0, 10) >= CARRY_START;
+  const partTotal = (field: "fidelity" | "penalty", cash: boolean) => round(entries.filter((entry) => (!afterCarry(entry) || entry[field === "fidelity" ? "fidelityCash" : "penaltyCash"]) === cash).reduce((total, entry) => total + entry[field], 0));
+  const fidelityNonCash = round(partTotal("fidelity", false) + fidelityLaterNonCash), penaltyNonCash = partTotal("penalty", false);
+  // GCash / bank lines of a cash handover (Mark remitted): received with the batches, not cash; out of the cash receipts.
+  const handoverNonCash = round(deposits.filter((item) => item.handoverClearingId).reduce((total, item) => total + item.amount, 0));
   const nonCashEntriesNet = netOf(nonCashEntries);
-  const nonCashNet = round(nonCashEntriesNet + fidelityNonCash + penaltyNonCash);
-  const fidelity = round(totalOf(cashEntries, "fidelity") + fidelityLater);
-  // Penalties are cash the clerk receives with a cash batch (the turnover control total includes them), so they count in.
-  const penalty = totalOf(cashEntries, "penalty");
+  const nonCashNet = round(nonCashEntriesNet + fidelityNonCash + penaltyNonCash + handoverNonCash);
+  const fidelity = round(partTotal("fidelity", true) + fidelityLater);
+  // Penalties paid in cash are cash the clerk receives with the batch, so they count in.
+  const penalty = partTotal("penalty", true);
   /*
    * Turnover short/over (owner, October 29, 2026): Sales and Collection Net are what the entries need; the MAS handed over
    * the turnover sheet amount, so its difference (− short, + over) is added, and the cash that settled one in this period
@@ -271,7 +282,7 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
   const turnoverShortOver = round(turnover.shortOver), turnoverSettled = round(turnover.settledCash);
   // Remitted whole amount (owner, November 28, 2026): centavos the clerk added to remit whole pesos to Finance are cash in.
   const wholeAmountAdded = round(deposits.filter((item) => !item.nonCash).reduce((total, item) => total + item.wholeAmountAdded, 0));
-  const totalCashIn = round(cashBeg + salesCashNet + collectionCashNet + fidelity + penalty + turnoverShortOver + turnoverSettled + wholeAmountAdded + pendingCash);
+  const totalCashIn = round(cashBeg + salesCashNet + collectionCashNet + fidelity + penalty + turnoverShortOver + turnoverSettled + wholeAmountAdded + pendingCash - handoverNonCash);
   const expenseTotal = round(expenses.reduce((total, item) => total + item.amount, 0));
   const depositTotal = round(deposits.reduce((total, item) => total + item.amount, 0));
   // Cash Flow records marked non-cash (a bank or e-wallet payment kept for its details) take no cash out.
@@ -318,15 +329,15 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
      * clerk can still edit or void until approved).
      */
     fidelityReceived: [
-      ...entries.filter((entry) => entry.fidelity > 0).map((entry) => ({ id: entry.id, kind: "batch" as const, masName: entry.person, branch: entry.branch, date: entry.encodedAt.slice(0, 10), when: whenLabel(kind, entry.encodedAt.slice(0, 10), weeks), amount: entry.fidelity, status: nonCashEntry(entry) ? `With the batch (${entry.paymentMethod || "non-cash"}, not cash)` : "With the batch", remarks: entry.kind === "New Sale" ? "New Sales batch" : "Collections batch" })),
-      ...fidelitySlips.map((item) => ({ id: item.id, kind: "slip" as const, masName: item.masName, branch: item.branch, date: item.date, when: whenLabel(kind, item.date, weeks), amount: item.amount, status: item.status, remarks: item.remarks || "Handed in after encoding" })),
+      ...entries.filter((entry) => entry.fidelity > 0).map((entry) => ({ id: entry.id, kind: "batch" as const, masName: entry.person, branch: entry.branch, date: entry.encodedAt.slice(0, 10), when: whenLabel(kind, entry.encodedAt.slice(0, 10), weeks), amount: entry.fidelity, status: afterCarry(entry) && !entry.fidelityCash ? `With the batch (${entry.fidelityPaidBy}, not cash)` : "With the batch", remarks: entry.kind === "New Sale" ? "New Sales batch" : "Collections batch" })),
+      ...fidelitySlips.map((item) => ({ id: item.id, kind: "slip" as const, masName: item.masName, branch: item.branch, date: item.date, when: whenLabel(kind, item.date, weeks), amount: item.amount, status: item.cash ? item.status : `${item.status} (${item.paidBy}, not cash)`, remarks: item.remarks || "Handed in after encoding" })),
     ].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id)),
     cash: {
-      cashBeg, cashBegEdit: carried ? null : typedCashBeg, salesNet: salesCashNet, collectionNet: collectionCashNet, fidelity, penalty, turnoverShortOver, turnoverSettled, wholeAmountAdded, pendingCash, pendingTyped: notes.pendingCash, totalCashIn,
+      cashBeg, cashBegEdit: carried ? null : typedCashBeg, salesNet: salesCashNet, collectionNet: collectionCashNet, fidelity, penalty, turnoverShortOver, turnoverSettled, wholeAmountAdded, pendingCash, pendingTyped: notes.pendingCash, pendingReceived: pendingMoves.received, pendingEncoded: pendingMoves.encoded, pendingClosed: pendingMoves.closed, pendingStill, totalCashIn,
       /** From CARRY_START: Cash Beg is the cash held at the start (carried from these confirmed counts); openingMissing: no count confirmed yet. */
       carries, carriedFrom: carried?.counts.map((count) => ({ id: count.id, branch: count.branch, date: count.date, amount: count.amount })) ?? [], openingMissing: carries && !carried,
       /** Bank and e-wallet payments (not cash), and Cash Flow records marked non-cash: shown, not counted. */
-      nonCashNet, nonCashRecorded, fidelityNonCash, penaltyNonCash,
+      nonCashNet, nonCashRecorded, fidelityNonCash, penaltyNonCash, handoverNonCash,
       /** Sales and Collection net, cash and bank / e-wallet together (owner, December 2, 2026): what the entries brought in; shown, not counted in cash. */
       totalNet: round(salesCashNet + collectionCashNet + nonCashEntriesNet),
       expenses: expenseTotal, forwardedToBank, turnedOverToFinance, totalCashOut, remainingCashOnHand: round(totalCashIn - totalCashOut), totals: totalCashIn,

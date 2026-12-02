@@ -37,6 +37,8 @@ import { manilaNow } from "@/lib/remittance-deadline";
 import { useDeclaredNonWorkingDays } from "@/lib/use-work-calendar";
 import { BACKDATE_REASON_MIN, cashCountsProblem, cashCountTotal, cleanCashCounts, controlTotalDifference, controlTotalProblem, expectedCash, lateCheckDay, type CashCounts, needsBackdateReason, PAYMENT_REFERENCE_MAX, paymentReferenceProblem, varianceLabel } from "@/lib/entry-controls";
 import { ControlTotalField } from "@/components/control-total-field";
+import { PaidByField } from "@/components/paid-by-field";
+import { splitParts } from "@/lib/payment-parts";
 import { PendingCashBox, usePendingCash } from "@/components/pending-cash-box";
 import { HandoverSaveBar, MarkRemittedDialog, useHandover, type HandoverTarget } from "@/components/mark-remitted-dialog";
 import { handoverCountOn } from "@/lib/handover-rules";
@@ -402,6 +404,8 @@ export default function CollectionsPage() {
   const [penaltyNote, setPenaltyNote] = useState("");
   // Fidelity: the accountable employee's own money handed over with this batch, added to its total remittance.
   const [fidelity, setFidelity] = useState("");
+  // Paid by for the Fidelity and penalty (owner, December 2, 2026; lib/payment-parts.ts): "" = same as the remittance.
+  const [paidBy, setPaidBy] = useState({ fidelity: "", fidelityReference: "", penalty: "", penaltyReference: "" });
   // MAS submissions (owner, October 31, 2026): the Submitted by MAS tab lists them; Review opens one on the form.
   const [tab, setTab] = useState<"encode" | "submitted">("encode");
   const [reviewing, setReviewing] = useState<ReviewedSubmission | null>(null);
@@ -554,6 +558,7 @@ export default function CollectionsPage() {
     setPenalty("");
     setPenaltyNote("");
     setFidelity("");
+    setPaidBy({ fidelity: "", fidelityReference: "", penalty: "", penaltyReference: "" });
     clearScopedMemberSelections();
   }
 
@@ -659,7 +664,10 @@ export default function CollectionsPage() {
   const accountableId = (cleared?.employeeName === mas ? cleared.employeeId : "") || (masStaff.find((staff) => staff.fullName === mas)?.employeeId ?? "");
   const pending = usePendingCash({ enabled: isCashPayment && !dto && !handover && !returnedEdit, branch, masEmployeeId: accountableId, kind: "Collections", batchTotal: totalDue });
   const cashDueAll = expectedCash(totalDue, penaltyAmount);
-  const cashDue = cashDueAll === null ? null : Math.round((cashDueAll - pending.total) * 100) / 100;
+  // Fidelity or penalty paid by GCash or bank is not in the cash counted (lib/payment-parts.ts).
+  const parts = splitParts({ remittance: totalRemittance ?? 0, method: paymentMethod, reference: paymentReference, fidelity: fidelityAmount, fidelityPaidBy: handover ? "" : paidBy.fidelity, fidelityReference: paidBy.fidelityReference, penalty: penaltyAmount, penaltyPaidBy: handover ? "" : paidBy.penalty, penaltyReference: paidBy.penaltyReference },
+    (name) => paymentMethods.find((method) => method.name.toLowerCase() === name.toLowerCase())?.isCash ?? name.toLowerCase() === "cash");
+  const cashDue = cashDueAll === null ? null : Math.round((cashDueAll - pending.total - parts.nonCashExtras) * 100) / 100;
   const allowZeroCount = pending.total > 0;
   // Each collection's amount, net and months paid, so a short or over names its likely cause (components/control-total-field.tsx).
   const causeRows = collections.map((entry, index) => ({ label: `Collection ${index + 1}`, collected: Number(entry.amountCollected) || 0, net: "remittance" in quotes[index] ? quotes[index].remittance : 0, months: Math.max(1, getMonthDifference(entry.monthFrom, entry.monthTo)) }));
@@ -1040,7 +1048,7 @@ export default function CollectionsPage() {
       document.getElementById("payment-reference")?.focus();
       return;
     }
-    const controlProblem = !handover && ((isCashPayment && pending.problem) || (isCashPayment && cashCountsProblem(cashCounts)) || controlTotalProblem(enteredTotal, isCashPayment ? cashDue : totalDue, isCashPayment, isCashPayment && allowZeroCount));
+    const controlProblem = !handover && (parts.problem || (isCashPayment && pending.problem) || (isCashPayment && cashCountsProblem(cashCounts)) || controlTotalProblem(enteredTotal, isCashPayment ? cashDue : totalDue, isCashPayment, isCashPayment && allowZeroCount));
     if (controlProblem) {
       setSaveMessage(controlProblem);
       return;
@@ -1079,6 +1087,7 @@ export default function CollectionsPage() {
           penalty: penaltyAmount,
           penaltyNote: penaltyAmount > 0 ? penaltyNote.trim() : "",
           fidelityAmount,
+          fidelityPaidBy: paidBy.fidelity, fidelityReference: paidBy.fidelityReference, penaltyPaidBy: paidBy.penalty, penaltyReference: paidBy.penaltyReference,
           collections: collections.map((entry) => ({
             ...entry,
             ...differentFields(entry),
@@ -1127,7 +1136,7 @@ export default function CollectionsPage() {
     try {
       const response = await fetch("/api/my-entries/batch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
         ids: edit.ids, dateRemitted, dateRemittedReason: dateRemittedChanged ? dateRemittedReason.trim() : "", paymentMethod, paymentReference: selectedPaymentMethod && !selectedPaymentMethod.isCash ? paymentReference.trim() : "",
-        collectedBy: dto ? "DTO" : collectedBy, orc: orc && !dto && collectedBy === "Collector", penalty: penaltyAmount, penaltyNote: penaltyAmount > 0 ? penaltyNote.trim() : "", fidelity: fidelityAmount,
+        collectedBy: dto ? "DTO" : collectedBy, orc: orc && !dto && collectedBy === "Collector", penalty: penaltyAmount, penaltyNote: penaltyAmount > 0 ? penaltyNote.trim() : "", fidelity: fidelityAmount, fidelityPaidBy: paidBy.fidelity, fidelityReference: paidBy.fidelityReference, penaltyPaidBy: paidBy.penalty, penaltyReference: paidBy.penaltyReference,
         entries: [...kept.map((entry) => ({ id: entry.savedId, ...details(entry), monthTo: entry.monthTo, accountId: entry.accountId, months: getMonthDifference(entry.monthFrom, entry.monthTo) })),
           ...edit.ids.filter((id) => !stays.has(id)).map((id) => ({ id, remove: true }))],
         added: collections.filter((entry) => !entry.savedId).map((entry) => ({ ...details(entry), accountId: entry.accountId, monthFrom: entry.monthFrom, monthTo: entry.monthTo, nopFrom: entry.nopFrom, nopTo: entry.nopTo })),
@@ -1176,7 +1185,7 @@ export default function CollectionsPage() {
       }));
       setDto(isDto); setBranch(batch.branch); setMas(isDto ? "" : batch.person); setCollectedBy(batch.collectedBy); setMemberMas(byCollector && memberOwner !== batch.person ? memberOwner : ""); setOrc(batch.orc === true);
       setCleared({ id: "", employeeId: batch.personEmployeeId, employeeName: batch.person, clearedDate: batch.dateRemitted }); setDateRemitted(batch.dateRemitted); setDateRemittedReason("");
-      setPaymentMethod(batch.paymentMethod); setPaymentReference(batch.paymentReference); setPenalty(batch.penalty > 0 ? String(batch.penalty) : ""); setPenaltyNote(batch.penaltyNote); setFidelity(batch.fidelity > 0 ? String(batch.fidelity) : "");
+      setPaymentMethod(batch.paymentMethod); setPaymentReference(batch.paymentReference); setPenalty(batch.penalty > 0 ? String(batch.penalty) : ""); setPenaltyNote(batch.penaltyNote); setFidelity(batch.fidelity > 0 ? String(batch.fidelity) : ""); setPaidBy(batch.paidBy ?? { fidelity: "", fidelityReference: "", penalty: "", penaltyReference: "" });
       setCollections(loaded.map((item) => item.entry));
       setHistories(Object.fromEntries(loaded.map((item) => [item.entry.id, item.history])));
       setActiveCollectionId("collection-1");
@@ -1219,6 +1228,7 @@ export default function CollectionsPage() {
     setPenalty("");
     setPenaltyNote("");
     setFidelity("");
+    setPaidBy({ fidelity: "", fidelityReference: "", penalty: "", penaltyReference: "" });
     setCollectedBy(dto ? "DTO" : "MAS");
     setMemberMas("");
     setOrc(false);
@@ -1542,6 +1552,7 @@ export default function CollectionsPage() {
                   <Input id="penalty-note" maxLength={300} value={penaltyNote} disabled={penaltyAmount <= 0} placeholder={penaltyAmount > 0 ? "e.g. Late turnover: collections held 5 days past schedule" : "Enter a penalty amount first"} onChange={(event) => setPenaltyNote(event.target.value)} />
                 </div>
               </div>
+              {penaltyAmount > 0 && !handover && <PaidByField id="penalty-paid-by" part="Penalty" value={paidBy.penalty} onChange={(value) => setPaidBy({ ...paidBy, penalty: value })} reference={paidBy.penaltyReference} onReferenceChange={(value) => setPaidBy({ ...paidBy, penaltyReference: value })} methods={paymentMethods} batchMethod={paymentMethod} />}
               <p className="text-xs text-muted-foreground">Charged to the {collectedBy === "Collector" ? "Collector" : "MAS"}, paid from their own money, and added to this batch&apos;s total remittance. Members are not charged.</p>
             </fieldset>}
 
@@ -1552,6 +1563,7 @@ export default function CollectionsPage() {
                   <Label htmlFor="fidelity-amount">Fidelity amount</Label>
                   <Input id="fidelity-amount" type="number" min="0" step="0.01" value={fidelity} placeholder="0.00" onWheel={(event) => event.currentTarget.blur()} onChange={(event) => { setFidelity(event.target.value); }} />
                 </div>
+                {fidelityAmount > 0 && !handover && <div className="sm:col-span-2"><PaidByField id="fidelity-paid-by" part="Fidelity" value={paidBy.fidelity} onChange={(value) => setPaidBy({ ...paidBy, fidelity: value })} reference={paidBy.fidelityReference} onReferenceChange={(value) => setPaidBy({ ...paidBy, fidelityReference: value })} methods={paymentMethods} batchMethod={paymentMethod} /></div>}
                 <p className="text-xs text-muted-foreground">The {collectedBy === "Collector" ? "Collector" : "MAS"}&apos;s own money handed over for their Fidelity savings. It is added to this batch&apos;s total remittance and does not reduce incentives. There is no limit; the first ₱10,000 of savings is released only when the employee leaves, and anything above it can be withdrawn any time.</p>
               </div>
             </fieldset>}

@@ -36,6 +36,8 @@ const shiftMonths = (date: string, months: number) => { const day = new Date(`${
 const FIRST_YEAR = 2022;
 const reportYears = () => Array.from({ length: Number(manilaToday().slice(0, 4)) - FIRST_YEAR + 1 }, (_, index) => String(Number(manilaToday().slice(0, 4)) - index));
 const field = "h-8 w-full rounded-md border bg-background px-2 text-sm";
+// Non-cash ways a Fidelity entry handed in later may be paid (owner, December 2, 2026).
+const FIDELITY_NON_CASH = ["GCash", "Bank Transfer", "Bank Deposit"];
 // A type of transfer that is usually a payment received, not cash taken to the bank (GCash, Maya, InstaPay, transfers).
 const NON_CASH_TRANSFER = /g-?cash|maya|e-?wallet|insta-?pay|pesonet|transfer|online|fund ?transfer/i;
 // Section colours from the company's report.
@@ -217,7 +219,7 @@ export function ClerkReport({ kind, review = false, employeeId: fixedEmployee, d
                 rows={report.cashFlowTotals
                   // Monthly and yearly: the total of each week / month (owner, October 20, 2026); deposits are edited on the daily or weekly report.
                   ? report.cashFlowTotals.map((item) => [item.bankAccount, item.when, money(item.amount), item.transferType, item.mas, `${item.count} deposit${item.count === 1 ? "" : "s"}`])
-                  : report.deposits.map((item) => [item.bankAccount, item.when, money(item.amount), item.transferType, item.mas, [item.remarks, financeLabel(item)].filter(Boolean).join(" · ")])}
+                  : report.deposits.map((item) => [item.bankAccount, item.when, money(item.amount), item.transferType, item.mas, [item.handoverClearingId ? "Received with the handover, not cash" : item.nonCash ? "Not cash" : "", item.remarks, financeLabel(item)].filter(Boolean).join(" · ")])}
                 total={report.depositTotal}
                 action={editable && !report.cashFlowTotals ? (index) => <span className="flex gap-2 print:hidden"><button type="button" className="text-xs text-primary underline" onClick={() => { setEditingDeposit(report.deposits[index]); setTimeout(() => document.getElementById(isFinanceTurnover(report.deposits[index]) ? "finance-form" : "deposit-form")?.scrollIntoView({ behavior: "smooth", block: "center" }), 50); }}>Edit</button><button type="button" className="text-xs text-red-700 underline" onClick={async () => { const reason = await promptDialog("Why is this deposit being voided?", { required: true }); if (reason) void act({ action: "void-deposit", id: report.deposits[index].id, reason }); }}>Void</button></span> : undefined} />
             </div>
@@ -268,11 +270,16 @@ export function ClerkReport({ kind, review = false, employeeId: fixedEmployee, d
                 <Cash label="Fidelity Bond" value={report.cash.fidelity} />
                 <Cash label="Penalty" value={report.cash.penalty} />
                 {(report.cash.fidelityNonCash !== 0 || report.cash.penaltyNonCash !== 0) && <p className="text-right text-[11px] text-muted-foreground">Fidelity {money(report.cash.fidelityNonCash)} and penalty {money(report.cash.penaltyNonCash)} paid by bank / e-wallet: not cash, in Bank / e-wallet above</p>}
+                {report.cash.handoverNonCash !== 0 && <Cash label="Less: GCash / bank in cash handovers" value={-report.cash.handoverNonCash} />}
                 {/* The turnover sheet short (−) or over (+) on the clerk's batches, and cash that settled one (lib/turnover-variance.ts). */}
                 {(report.cash.turnoverShortOver !== 0 || report.turnover.encoded.length > 0) && <Cash label="Turnover short/over" value={report.cash.turnoverShortOver} color={report.cash.turnoverShortOver ? "text-amber-700" : ""} />}
                 {report.cash.turnoverSettled !== 0 && <Cash label="Turnover settled" value={report.cash.turnoverSettled} />}
                 {(report.cash.wholeAmountAdded ?? 0) !== 0 && <Cash label="Added to remit the whole amount" value={report.cash.wholeAmountAdded} />}
-                <Cash label="Pending cash, to be encoded" value={report.cash.pendingCash} />
+                {report.cash.pendingTyped !== 0 || !report.cash.carries ? <Cash label="Pending cash, to be encoded" value={report.cash.pendingTyped} /> : null}
+                {/* Pending cash per MAS as cash flow (owner, December 2, 2026; lib/pending-cash.ts pendingFlow). */}
+                {report.cash.pendingReceived !== 0 && <Cash label="Pending cash received (per MAS)" value={report.cash.pendingReceived} />}
+                {report.cash.pendingEncoded !== 0 && <Cash label="Less: pending cash now encoded" value={-report.cash.pendingEncoded} />}
+                {report.cash.pendingClosed !== 0 && <Cash label="Less: pending cash closed" value={-report.cash.pendingClosed} />}
                 <Cash label="Total Cash In" value={report.cash.totalCashIn} color={tone.cashIn} strong />
                 <div className="h-2" />
                 <Cash label="Expenses" value={report.cash.expenses} />
@@ -690,8 +697,12 @@ function CashPosition({ report, giveToFinance }: { report: Report; giveToFinance
       {line("Penalties collected", cash.penalty, cash.penaltyNonCash ? `cash only; ${money(cash.penaltyNonCash)} by bank / e-wallet in the memo` : "")}
       {(cash.turnoverShortOver !== 0 || report.turnover.encoded.length > 0) && line("Cash short / over on turnover", cash.turnoverShortOver, "short is negative, over is positive", cash.turnoverShortOver ? "text-amber-700 dark:text-amber-400" : "")}
       {cash.turnoverSettled !== 0 && line("Short / over settled", cash.turnoverSettled)}
+      {cash.handoverNonCash !== 0 && line("Less: GCash / bank in cash handovers", -cash.handoverNonCash, "received with the batches above, not cash")}
       {(cash.wholeAmountAdded ?? 0) !== 0 && line("Added to remit the whole amount", cash.wholeAmountAdded, "centavos added when remitting whole pesos to Finance")}
-      {cash.pendingCash !== 0 && line("Cash received, not yet recorded", cash.pendingCash, cash.pendingTyped ? "per MAS still pending, and typed before" : "per MAS, still pending at the end; not carried")}
+      {cash.pendingTyped !== 0 && line("Cash received, not yet recorded (typed)", cash.pendingTyped, "typed before pending cash per MAS")}
+      {cash.pendingReceived !== 0 && line("Cash received, not yet recorded", cash.pendingReceived, "pending cash per MAS received in the period")}
+      {cash.pendingEncoded !== 0 && line("Less: pending cash now encoded", -cash.pendingEncoded, "received earlier, in the entries above")}
+      {cash.pendingClosed !== 0 && line("Less: pending cash closed", -cash.pendingClosed, "returned to the MAS, typed wrong or encoded elsewhere")}
       {total("Total cash receipts", receipts)}
       {total("Total cash available", cash.totalCashIn, tone.cashIn, "opening balance + total receipts")}
 
@@ -711,7 +722,8 @@ function CashPosition({ report, giveToFinance }: { report: Report; giveToFinance
         <p className="font-semibold">Memo: not counted in cash</p>
         {/* Total net (owner, December 2, 2026): sales and collections net, cash and bank / e-wallet together. */}
         <p className="flex justify-between gap-3"><span>Sales and collections net, cash</span><span className="tabular-nums">{money(Math.round((cash.salesNet + cash.collectionNet) * 100) / 100)}</span></p>
-        <p className="flex justify-between gap-3"><span>Bank / e-wallet receipts{cash.fidelityNonCash || cash.penaltyNonCash ? " (with Fidelity and penalty)" : ""}</span><span className="tabular-nums">{money(cash.nonCashNet)}</span></p>
+        <p className="flex justify-between gap-3"><span>Bank / e-wallet receipts</span><span className="tabular-nums">{money(cash.nonCashNet)}</span></p>
+        {cash.handoverNonCash !== 0 && <p className="flex justify-between gap-3 pl-3"><span>of which in cash handovers</span><span className="tabular-nums">{money(cash.handoverNonCash)}</span></p>}
         {(cash.fidelityNonCash !== 0 || cash.penaltyNonCash !== 0) && <p className="flex justify-between gap-3 pl-3"><span>of which Fidelity and penalty</span><span className="tabular-nums">{money(Math.round((cash.fidelityNonCash + cash.penaltyNonCash) * 100) / 100)}</span></p>}
         <p className="flex justify-between gap-3 border-t pt-0.5 font-semibold text-foreground"><span>Total net (cash + non-cash)</span><span className="tabular-nums">{money(cash.totalNet)}</span></p>
         {cash.nonCashRecorded !== 0 && <p className="flex justify-between gap-3 pt-1"><span>Non-cash transfers recorded</span><span className="tabular-nums">{money(cash.nonCashRecorded)}</span></p>}
@@ -815,8 +827,8 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
     ? { date: editingTurnover.date, receivedBy: editingTurnover.bankAccount, amount: String(editingTurnover.amount), mas: editingTurnover.mas, remarks: editingTurnover.remarks }
     : { date: inPeriod, receivedBy: lastFinanceReceiver(), amount: "", mas: "", remarks: "" });
   const [fidelity, setFidelity] = useState(editingFidelity
-    ? { masEmployeeId: editingFidelity.masEmployeeId, amount: String(editingFidelity.amount), date: editingFidelity.date, remarks: editingFidelity.remarks }
-    : { masEmployeeId: "", amount: "", date: inPeriod, remarks: "" });
+    ? { masEmployeeId: editingFidelity.masEmployeeId, amount: String(editingFidelity.amount), date: editingFidelity.date, remarks: editingFidelity.remarks, paidBy: editingFidelity.paidBy === "Cash" ? "" : editingFidelity.paidBy, reference: editingFidelity.reference }
+    : { masEmployeeId: "", amount: "", date: inPeriod, remarks: "", paidBy: "", reference: "" });
   const [cashBeg, setCashBeg] = useState({ amount: report.cash.cashBegEdit ? String(report.cash.cashBegEdit.amount) : "", reason: report.cash.cashBegEdit?.reason ?? "" });
   const [notes, setNotes] = useState({ pendingCash: String(report.notes.pendingCash || ""), specificRemarks: report.notes.specificRemarks, pendingTransactions: report.notes.pendingTransactions, otherComments: report.notes.otherComments });
   // The cash held at the start of a day, counted for Finance to confirm (lib/cash-position.ts, from December 1, 2026).
@@ -971,7 +983,7 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
         event.preventDefault();
         const body = { ...fidelity, amount: Number(fidelity.amount) };
         if (editingFidelity) { if (await act({ action: "edit-fidelity", id: editingFidelity.id, ...body })) onFidelityDone(); return; }
-        if (await act({ action: "add-fidelity", ...body })) setFidelity((current) => ({ ...current, masEmployeeId: "", amount: "", remarks: "" }));
+        if (await act({ action: "add-fidelity", ...body })) setFidelity((current) => ({ ...current, masEmployeeId: "", amount: "", remarks: "", paidBy: "", reference: "" }));
       }}>
         <FormTitle title={editingFidelity ? `Edit Fidelity ${editingFidelity.id}` : "Add Fidelity (handed in after encoding)"} note="Counts as cash in (Fidelity Bond) on this report at once, and in the MAS's Fidelity once approved in Remittances. Edit or void it until then." />
         <div className="grid gap-3 sm:grid-cols-2">
@@ -980,10 +992,15 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
           </select></Field>
           <Field label="Date received"><Input type="date" max={manilaToday()} value={fidelity.date} onChange={(event) => setFidelity({ ...fidelity, date: event.target.value })} /></Field>
           <Field label="Amount *"><Input type="number" min="0" step="0.01" placeholder="0.00" value={fidelity.amount} onChange={(event) => setFidelity({ ...fidelity, amount: event.target.value })} /></Field>
+          {/* Paid by (owner, December 2, 2026): cash by default; GCash or bank is not cash and needs its reference no. */}
+          {report.to >= CARRY_START && <Field label="Paid by"><select className={field} value={fidelity.paidBy} onChange={(event) => setFidelity({ ...fidelity, paidBy: event.target.value })}>
+            <option value="">Cash</option>{FIDELITY_NON_CASH.map((method) => <option key={method} value={method}>{method} (not cash)</option>)}
+          </select></Field>}
+          {report.to >= CARRY_START && fidelity.paidBy && <Field label={`${fidelity.paidBy} reference no. *`}><Input maxLength={100} value={fidelity.reference} onChange={(event) => setFidelity({ ...fidelity, reference: event.target.value })} /></Field>}
           <Field label="Remarks" wide><Input maxLength={300} placeholder="e.g. Fidelity for the Oct 12 collections" value={fidelity.remarks} onChange={(event) => setFidelity({ ...fidelity, remarks: event.target.value })} /></Field>
         </div>
         <div className="flex gap-2">
-          <Button type="submit" size="sm" disabled={saving || !fidelity.masEmployeeId || !(Number(fidelity.amount) > 0)}>{editingFidelity ? "Save changes" : "Save Fidelity"}</Button>
+          <Button type="submit" size="sm" disabled={saving || !fidelity.masEmployeeId || !(Number(fidelity.amount) > 0) || (Boolean(fidelity.paidBy) && !fidelity.reference.trim())}>{editingFidelity ? "Save changes" : "Save Fidelity"}</Button>
           {editingFidelity && <Button type="button" size="sm" variant="outline" onClick={onFidelityDone}>Cancel</Button>}
         </div>
       </form>}

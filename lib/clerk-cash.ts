@@ -82,13 +82,15 @@ async function assertReferenceFree(tx: Queryable, remarks: unknown, exceptId = "
 
 /** nonCash: a bank or e-wallet payment kept for its details; it takes no cash out from December 1, 2026 (lib/cash-position.ts). */
 export type BankDeposit = { id: string; date: string; employeeId: string; branch: string; bankAccount: string; amount: number; transferType: string; mas: string; remarks: string; nonCash: boolean;
+  /** A GCash or bank line of a cash handover (lib/mas-handover.ts; owner, December 2, 2026): received with the batch, not cash. */
+  handoverClearingId: string;
   /** Remitted whole amount: the centavos the clerk added to remit whole pesos to Finance (cash in); 0 when none. */
   wholeAmountAdded: number;
   /** Cash remitted to Finance: Finance's check of the amount (owner, November 27, 2026); blank on bank deposits and older records. */
   financeStatus: "" | FinanceStatus; financeDecidedBy: string; financeDecidedAt: string; financeNote: string };
 export type FinanceStatus = "Pending" | "Confirmed" | "Rejected";
 const financeStatusOf = (value: unknown): "" | FinanceStatus => (value === "Pending" || value === "Confirmed" || value === "Rejected" ? value : "");
-const toDeposit = (row: typeof depositsTable.$inferSelect): BankDeposit => ({ id: row.deposit_id, date: text(row.deposit_date), employeeId: text(row.employee_id), branch: text(row.branch), bankAccount: text(row.bank_account_name), amount: Number(row.amount) || 0, transferType: text(row.transfer_type), mas: text(row.mas), remarks: text(row.remarks), nonCash: row.non_cash === true, wholeAmountAdded: Number(row.whole_amount_added) || 0,
+const toDeposit = (row: typeof depositsTable.$inferSelect): BankDeposit => ({ id: row.deposit_id, date: text(row.deposit_date), employeeId: text(row.employee_id), branch: text(row.branch), bankAccount: text(row.bank_account_name), amount: Number(row.amount) || 0, transferType: text(row.transfer_type), mas: text(row.mas), remarks: text(row.remarks), nonCash: row.non_cash === true, handoverClearingId: text(row.handover_clearing_id), wholeAmountAdded: Number(row.whole_amount_added) || 0,
   financeStatus: financeStatusOf(row.finance_status), financeDecidedBy: text(row.finance_decided_by_name), financeDecidedAt: text(row.finance_decided_at), financeNote: text(row.finance_note) });
 
 /** Posted (not voided) deposits by one clerk on or before `to`. */
@@ -122,14 +124,14 @@ function depositFields(input: Record<string, unknown>) {
   return { deposit_date: date, bank_account_name: bankAccount, amount, transfer_type: transferType, mas: text(input.mas).slice(0, 100), remarks: text(input.remarks).slice(0, 200), non_cash: nonCash, whole_amount_added: added > 0 ? added : null };
 }
 
-export async function addDeposit(input: Record<string, unknown>, clerk: { employeeId: string; name: string; branch: string }) {
+export async function addDeposit(input: Record<string, unknown>, clerk: { employeeId: string; name: string; branch: string }, handoverClearingId = "") {
   const fields = depositFields(input);
   getEncoder();
   return inTransaction(async (tx) => {
     await assertReferenceFree(tx, fields.remarks, "", fields.deposit_date, fields.non_cash);
     const id = createReadableId("DEP");
     // Cash remitted to Finance waits for Finance to confirm the amount (owner, November 27, 2026).
-    await tx.insert(depositsTable).values({ deposit_id: id, employee_id: clerk.employeeId, employee_name: clerk.name, branch: clerk.branch, status: "Posted", void_reason: null, created_at: new Date().toISOString(), ...fields,
+    await tx.insert(depositsTable).values({ deposit_id: id, employee_id: clerk.employeeId, employee_name: clerk.name, branch: clerk.branch, status: "Posted", void_reason: null, created_at: new Date().toISOString(), ...fields, handover_clearing_id: handoverClearingId || null,
       finance_status: fields.transfer_type === FINANCE_TURNOVER ? "Pending" : null });
     return { id };
   });
@@ -146,13 +148,15 @@ export async function addDeposit(input: Record<string, unknown>, clerk: { employ
  * several batches (one transfer for New Sales and Collections, or for several days), as a non-cash record takes no
  * cash out. Runs inside the batch's save. Returns the deposit ID.
  */
-export async function recordBatchTransfer(input: { kind: "New Sales" | "Collections"; branch: string; mas: string; method: string; reference: string; amount: number; entryIds: string[] }) {
+export async function recordBatchTransfer(input: { kind: "New Sales" | "Collections"; branch: string; mas: string; method: string; reference: string; amount: number; entryIds: string[]; parts?: string[] }) {
   const clerk = currentEncoder();
   const date = manilaNow().date;
   const amount = Math.round(input.amount * 100) / 100;
   if (date < CARRY_START || !clerk?.employeeId || !(amount > 0)) return null;
   const [first] = input.entryIds, more = input.entryIds.length - 1;
-  const remarks = `Ref ${input.reference.trim()} · ${input.kind} ${first ?? ""}${more > 0 ? ` +${more}` : ""}`.slice(0, 200);
+  // Which parts the transfer paid (lib/payment-parts.ts), when not only the remittance: e.g. "Fidelity" or "Remittance + Penalty".
+  const parts = input.parts && !(input.parts.length === 1 && input.parts[0] === "Remittance") ? ` (${input.parts.join(" + ")})` : "";
+  const remarks = `Ref ${input.reference.trim()} · ${input.kind} ${first ?? ""}${more > 0 ? ` +${more}` : ""}${parts}`.slice(0, 200);
   const saved = await addDeposit({ date, amount, bankAccount: input.method, transferType: input.method, mas: input.mas, remarks, nonCash: true }, { employeeId: clerk.employeeId, name: clerk.name, branch: input.branch });
   return saved.id;
 }
