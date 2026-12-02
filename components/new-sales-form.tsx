@@ -463,6 +463,8 @@ export function NewSalesForm({ mode = "clerk" }: { mode?: "clerk" | "mas" }) {
   // Cash batch (owner, November 27, 2026): the clerk types the cash counted, compared with total remittance + penalty.
   const cashDue = expectedCash(saleTotalDue, penaltyAmount);
   const checkedTotal = allCash ? cashDue : saleTotalDue;
+  // Each sale's amount paid and net, so a short or over names its likely cause (components/control-total-field.tsx).
+  const causeRows = sales.map((sale, index) => ({ label: `Sale #${index + 1}`, collected: amountPaidOf(sale), net: saleQuotes[index]?.remittance ?? 0, months: 1 }));
   const enteredTotal = allCash ? (cashCountTotal(cashCounts) ? String(cashCountTotal(cashCounts)) : "") : controlTotal;
 
   const [programLoading, setProgramLoading] =
@@ -3293,7 +3295,8 @@ Is this cash part of that handover?`) ? "same"
           {/* Its own line under the totals and buttons, so the totals keep their width (owner, December 1, 2026). */}
           {!masMode && !returnedEdit && handover && <HandoverSaveBar handover={handover} className="lg:order-last lg:basis-full" />}
           {!masMode && !returnedEdit && !handover && (
-            <ControlTotalField id="sales-control-total" title="The net total the MAS wrote on the turnover sheet: amount paid less MAS incentives, plus Fidelity. Not the total collections, and not copied from the summary." value={controlTotal} onChange={setControlTotal} note={controlTotalNote} onNoteChange={setControlTotalNote} totalRemittance={checkedTotal} cash={allCash} counts={cashCounts} onCountsChange={setCashCounts} />
+            <ControlTotalField id="sales-control-total" title="The net total the MAS wrote on the turnover sheet: amount paid less MAS incentives, plus Fidelity. Not the total collections, and not copied from the summary." value={controlTotal} onChange={setControlTotal} note={controlTotalNote} onNoteChange={setControlTotalNote} totalRemittance={checkedTotal} cash={allCash} counts={cashCounts} onCountsChange={setCashCounts}
+              fidelity={fidelityAmount} penalty={penaltyAmount} onFidelityChange={setFidelity} rows={causeRows} />
           )}
           <div className="flex gap-2">
             <Button type="button" variant="outline" className="max-md:h-11" disabled={saving} onClick={async () => {

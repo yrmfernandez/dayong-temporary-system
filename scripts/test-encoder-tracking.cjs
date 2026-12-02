@@ -2459,6 +2459,31 @@ test('new sales are remitted on their own slip, separate from collections', asyn
   assert.equal((await collectionState('COL-1')).status, 'Outstanding');
 });
 
+test('a short or over names its likely cause: Fidelity, penalty, months paid, incentives, centavos (owner, December 2, 2026)', async () => {
+  const h = harness();
+  const controls = h.load('lib/entry-controls.ts');
+  const codes = (difference, context) => controls.varianceCauses(difference, context).map((cause) => cause.code);
+  // Production cases: the sheet left out the Fidelity (924 sheet, 924 remittance + 56 Fidelity).
+  assert.deepEqual(codes(-56, { fidelity: 56, rows: [{ label: 'Collection 1', collected: 320, net: 231, months: 1 }] }), ['fidelity-missing']);
+  assert.match(controls.varianceCauses(-56, { fidelity: 56 })[0].text, /exactly the Fidelity \(₱56\.00\)/);
+  assert.equal(controls.varianceCausesNote(controls.varianceCauses(-56, { fidelity: 56 })), 'Likely: Fidelity ₱56.00 left out');
+  // Penalty: on a turnover sheet an over of exactly the penalty; in a cash count a short of exactly the penalty.
+  assert.ok(codes(150, { penalty: 150 }).includes('penalty-on-sheet'));
+  assert.ok(!codes(150, { penalty: 150, cash: true }).includes('penalty-on-sheet'));
+  assert.ok(codes(-150, { penalty: 150, cash: true }).includes('penalty-not-paid'));
+  // Months paid: a short of one month's net of a 2-month collection (sheet counts 1 month).
+  const months = controls.varianceCauses(-200, { rows: [{ label: 'Collection 2', collected: 500, net: 400, months: 2 }] });
+  assert.equal(months[0].code, 'months');
+  assert.match(months[0].text, /Collection 2: the difference is 1 month of its payment \(₱200\.00 net a month\)\. Check the months paid: 2 encoded, the turnover sheet may count 1\./);
+  // The amount paid typed instead of the net, and a difference equal to the incentives.
+  assert.deepEqual(codes(100, { controlTotal: 500, rows: [{ label: 'Sale #1', collected: 500, net: 400, months: 1 }] }).slice(0, 1), ['gross']);
+  assert.ok(codes(-300, { rows: [{ label: 'Sale #1', collected: 320, net: 220, months: 1 }, { label: 'Sale #2', collected: 640, net: 440, months: 1 }] }).includes('incentives'));
+  // Centavos only; nothing for a match; nothing invented for an amount that fits no cause.
+  assert.deepEqual(codes(-0.2, { cash: true }), ['centavos']);
+  assert.deepEqual(codes(0, { fidelity: 56 }), []);
+  assert.deepEqual(codes(-1413, { cash: true, rows: [{ label: 'Sale #1', collected: 320, net: 220, months: 1 }] }), []);
+});
+
 test('a Cash batch takes the cash counted instead of the control total, with the penalty in it (owner, November 27, 2026)', async () => {
   const h = harness();
   const controls = h.load('lib/entry-controls.ts');
@@ -3624,7 +3649,7 @@ test('an Entry Clerk report counts only what that clerk encoded, grouped like th
   assert.equal(report.summaryLabel, '3RD WEEKLY REPORT');
   assert.deepEqual(report.collection.rows.map((row) => [row.label, row.accounts, row.gross, row.incentives, row.net, row.fidelity, row.penalty]), [['Jun 15, 2026', 1, 350, 50, 300, 20, 0], ['Jun 16, 2026', 1, 700, 100, 600, 0, 50]], 'by date; the other clerk\'s COL-3 is not counted');
   assert.deepEqual([report.newSales.total.accounts, report.newSales.total.gross, report.newSales.total.incentives], [1, 500, 50]);
-  assert.deepEqual(report.cash, { cashBeg: 0, cashBegEdit: null, salesNet: 450, collectionNet: 900, fidelity: 20, penalty: 50, turnoverShortOver: 0, turnoverSettled: 0, wholeAmountAdded: 0, pendingCash: 0, totalCashIn: 1420, carries: false, carriedFrom: [], openingMissing: false, nonCashNet: 0, nonCashRecorded: 0, expenses: 100, forwardedToBank: 0, turnedOverToFinance: 0, totalCashOut: 100, remainingCashOnHand: 1320, totals: 1420 }, 'the penalty is cash in');
+  assert.deepEqual(report.cash, { cashBeg: 0, cashBegEdit: null, salesNet: 450, collectionNet: 900, fidelity: 20, penalty: 50, turnoverShortOver: 0, turnoverSettled: 0, wholeAmountAdded: 0, pendingCash: 0, totalCashIn: 1420, carries: false, carriedFrom: [], openingMissing: false, nonCashNet: 0, nonCashRecorded: 0, totalNet: 1350, expenses: 100, forwardedToBank: 0, turnedOverToFinance: 0, totalCashOut: 100, remainingCashOnHand: 1320, totals: 1420 }, 'the penalty is cash in');
   assert.deepEqual(report.masSummary.rows.map((row) => [row.name, row.sales.accounts, row.collections.accounts, row.collections.gross]), [['Maria', 1, 2, 1050]]);
   // Cash Beg is typed case by case (owner, October 13, 2026): the next week does not carry what was left.
   const next = await buildClerkReport('weekly', '2026-06-24', { employeeId: 'DPE-7', name: 'Clerk' });
@@ -3707,6 +3732,7 @@ test('from December 1, 2026 the cash is carried from a confirmed cash count: dai
   const day1 = await report('daily', '2026-12-01');
   assert.deepEqual([day1.cash.cashBeg, day1.cash.collectionNet, day1.cash.nonCashNet, day1.cash.pendingCash, day1.cash.forwardedToBank, day1.cash.turnedOverToFinance, day1.cash.nonCashRecorded, day1.cash.remainingCashOnHand],
     [1000, 900, 450, 120, 300, 200, 450, 1520], 'opening 1,000 + 900 cash + 120 pending − 300 bank − 200 Finance');
+  assert.equal(day1.cash.totalNet, 1350, 'Total net (owner, December 2, 2026): 900 cash + 450 GCash, shown, not counted in cash');
   // Dec 2: starts with what was left on Dec 1 without the pending cash (encoded later, counted then).
   const day2 = await report('daily', '2026-12-02');
   assert.deepEqual([day2.cash.cashBeg, day2.cash.remainingCashOnHand], [1400, 2300]);

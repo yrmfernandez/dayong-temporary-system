@@ -655,6 +655,8 @@ export default function CollectionsPage() {
   const totalDue = totalRemittance === null ? null : Math.round((totalRemittance + fidelityAmount) * 100) / 100;
   // Cash batch (owner, November 27, 2026): the clerk types the cash counted, compared with total remittance + penalty.
   const cashDue = expectedCash(totalDue, penaltyAmount);
+  // Each collection's amount, net and months paid, so a short or over names its likely cause (components/control-total-field.tsx).
+  const causeRows = collections.map((entry, index) => ({ label: `Collection ${index + 1}`, collected: Number(entry.amountCollected) || 0, net: "remittance" in quotes[index] ? quotes[index].remittance : 0, months: Math.max(1, getMonthDifference(entry.monthFrom, entry.monthTo)) }));
   const countedText = cashCountTotal(cashCounts) ? String(cashCountTotal(cashCounts)) : "";
   const enteredTotal = isCashPayment ? countedText : controlTotal;
 
@@ -2123,7 +2125,8 @@ export default function CollectionsPage() {
                 <span className="text-muted-foreground">{collections.length} {collections.length === 1 ? "entry" : "entries"}</span>
               </div>
               {!returnedEdit && handover && <HandoverSaveBar handover={handover} />}
-              {!returnedEdit && !handover && <ControlTotalField id="control-total" title="The net total the MAS wrote on the turnover sheet: amount collected less incentives, plus Fidelity. Not the total collections, and not copied from the summary." value={controlTotal} onChange={setControlTotal} note={controlTotalNote} onNoteChange={setControlTotalNote} totalRemittance={isCashPayment ? cashDue : totalDue} cash={isCashPayment} counts={cashCounts} onCountsChange={setCashCounts} />}
+              {!returnedEdit && !handover && <ControlTotalField id="control-total" title="The net total the MAS wrote on the turnover sheet: amount collected less incentives, plus Fidelity. Not the total collections, and not copied from the summary." value={controlTotal} onChange={setControlTotal} note={controlTotalNote} onNoteChange={setControlTotalNote} totalRemittance={isCashPayment ? cashDue : totalDue} cash={isCashPayment} counts={cashCounts} onCountsChange={setCashCounts}
+                fidelity={fidelityAmount} penalty={penaltyAmount} onFidelityChange={setFidelity} rows={causeRows} />}
               {saveMessage && <div className="rounded-lg border bg-muted/40 px-3 py-1.5 text-xs sm:text-sm">{saveMessage}</div>}
               <div className="flex gap-2">
                 <Button type="button" className="flex-1" onClick={async () => { if (showPreview) { void saveCollections(); return; } await alertDialog(COLLECTION_CHECK_REMINDER, { title: "Check every entry before saving", warning: true, confirmLabel: "I have checked every entry" }); setShowPreview(true); }} disabled={saving}>

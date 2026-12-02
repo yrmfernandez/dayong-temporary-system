@@ -918,7 +918,8 @@ async function saveSales(request: Request, user: SessionUser) {
       if (handover) {
         settled = await settleHandover({ clearingId, kind: "New Sales", entryIds: savedSales.map((saved) => saved.saleId), branch: body.branch.trim(), mas: body.mas.trim(), accountableEmployeeId: selectedStaff.id, dateRemitted: body.dateRemitted.trim(), batchTotal: totalRemittance });
         variance = settled?.variance ?? null;
-      } else variance = await recordTurnoverVariance({ kind: "New Sales", entryIds: savedSales.map((saved) => saved.saleId), branch: body.branch.trim(), mas: body.mas.trim(), accountableEmployeeId: selectedStaff.id, dateRemitted: body.dateRemitted.trim(), controlTotal, systemTotal: totalRemittance, note: controlNote });
+      } else variance = await recordTurnoverVariance({ kind: "New Sales", entryIds: savedSales.map((saved) => saved.saleId), branch: body.branch.trim(), mas: body.mas.trim(), accountableEmployeeId: selectedStaff.id, dateRemitted: body.dateRemitted.trim(), controlTotal, systemTotal: totalRemittance, note: controlNote,
+        context: { fidelity, penalty, cash: cashCount, controlTotal: cashCount ? undefined : controlTotal, rows: quotes.map((quote, index) => ({ label: `Sale #${index + 1}`, collected: Math.round((quote.remittance + quote.incentive) * 100) / 100, net: quote.remittance, months: 1 })) } });
     });
 
     // Cash on spot (owner, November 26, 2026): the account is paid in full by its New Sale, so its full payment is recorded

@@ -4,7 +4,7 @@ import { currentDb, getDb, schema, type Queryable } from "@/lib/db";
 import { createReadableId } from "@/lib/readable-id";
 import { getEncoder } from "@/lib/encoder-context";
 import { manilaNow } from "@/lib/remittance-deadline";
-import { TURNOVER_NOTE_MAX } from "@/lib/entry-controls";
+import { TURNOVER_NOTE_MAX, varianceCauses, varianceCausesNote } from "@/lib/entry-controls";
 import { toCents } from "@/lib/money";
 
 export { TURNOVER_NOTE_MAX, varianceLabel } from "@/lib/entry-controls";
@@ -54,15 +54,21 @@ const toVariance = (row: typeof schema.turnover_variances.$inferSelect): Turnove
   cashEffect: NO_CASH_SETTLEMENTS.includes(text(row.settlement)) ? 0 : Number(row.difference),
 });
 
-/** Records a saved batch's short or over, inside the batch's own transaction. Nothing is recorded when it matches. */
-export async function recordTurnoverVariance(input: { kind: "New Sales" | "Collections"; entryIds: string[]; branch: string; mas: string; accountableEmployeeId: string; dateRemitted: string; controlTotal: number; systemTotal: number; note: string }) {
+/**
+ * Records a saved batch's short or over, inside the batch's own transaction. Nothing is recorded when it matches.
+ * `context`: the batch's Fidelity, penalty and entries, so the likely cause (lib/entry-controls.ts varianceCauses) is
+ * kept after the clerk's note ("Likely: Fidelity ₱56.00 left out") for whoever settles it (owner, December 2, 2026).
+ */
+export async function recordTurnoverVariance(input: { kind: "New Sales" | "Collections"; entryIds: string[]; branch: string; mas: string; accountableEmployeeId: string; dateRemitted: string; controlTotal: number; systemTotal: number; note: string; context?: Parameters<typeof varianceCauses>[1] }) {
   const difference = (toCents(input.controlTotal) - toCents(input.systemTotal)) / 100;
   if (!difference || !input.entryIds.length) return null;
   const actor = getEncoder();
   const id = createReadableId("TOV");
+  const likely = input.context ? varianceCausesNote(varianceCauses(difference, input.context)) : "";
+  const note = [text(input.note).slice(0, TURNOVER_NOTE_MAX), likely].filter(Boolean).join(" | ").slice(0, 1000);
   await currentDb().insert(schema.turnover_variances).values({
     variance_id: id, kind: input.kind, entry_ids: input.entryIds, branch: input.branch, mas: input.mas, accountable_employee_id: input.accountableEmployeeId || null,
-    date_remitted: input.dateRemitted || null, control_total: input.controlTotal, system_total: input.systemTotal, difference, note: text(input.note).slice(0, TURNOVER_NOTE_MAX) || null,
+    date_remitted: input.dateRemitted || null, control_total: input.controlTotal, system_total: input.systemTotal, difference, note: note || null,
     encoded_by_user_id: actor.userId, encoded_by_employee_id: actor.employeeId, encoded_by_name: actor.name, encoded_at: actor.encodedAt,
   });
   return { id, difference };

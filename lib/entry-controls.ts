@@ -135,6 +135,51 @@ export function paymentReferenceProblem(value: unknown, method = "") {
 /** "Short by ₱50.00" / "Over by ₱50.00" for a difference (control total − total remittance). */
 export const varianceLabel = (difference: number) => `${difference < 0 ? "Short" : "Over"} by ${Math.abs(difference).toLocaleString("en-PH", { style: "currency", currency: "PHP" })}`;
 
+/**
+ * What a short or over most likely comes from (owner, December 2, 2026: too many differences came from Fidelity,
+ * penalty and the months paid). On production from November 1, 2026, 6 of 36 differences were exactly the batch's
+ * Fidelity left off the turnover sheet, 7 were centavos only, and 2 were whole months of one entry's payment.
+ *
+ * `difference` is control total − total remittance (with Fidelity; penalty apart), as recorded. `cash`: the control
+ * total is the cash counted less the penalty (lib/entry-controls.ts cashCountControlTotal). `rows`: each entry's amount
+ * paid, its net (remittance) and its months paid. Only exact matches are named, most likely first; nothing is changed.
+ * `code` lets the form offer a fix (fidelity-missing: remove the Fidelity, or add it to the control total).
+ */
+export type VarianceRow = { label: string; collected: number; net: number; months: number };
+export type VarianceCause = { code: "fidelity-missing" | "fidelity-not-typed" | "penalty-on-sheet" | "penalty-not-paid" | "gross" | "incentives" | "months" | "incentive" | "centavos"; text: string; short: string };
+export function varianceCauses(difference: number, context: { fidelity?: number; penalty?: number; cash?: boolean; controlTotal?: number; rows?: VarianceRow[] }): VarianceCause[] {
+  const d = toCents(difference), size = Math.abs(d);
+  if (!d) return [];
+  const fidelity = toCents(Math.max(0, context.fidelity || 0)), penalty = toCents(Math.max(0, context.penalty || 0));
+  const rows = context.rows ?? [], where = context.cash ? "cash counted" : "turnover sheet";
+  const gross = rows.reduce((total, row) => total + toCents(row.collected), 0), net = rows.reduce((total, row) => total + toCents(row.net), 0);
+  const causes: VarianceCause[] = [];
+  if (fidelity && d === -fidelity) causes.push({ code: "fidelity-missing", short: `Fidelity ${peso(fidelity / 100)} left out`, text: `The short is exactly the Fidelity (${peso(fidelity / 100)}): the ${where} leaves it out. If the MAS did not hand in Fidelity, remove it from this batch; if they handed it in apart from the sheet, add it to the ${context.cash ? "count" : "control total"}.` });
+  if (penalty && !context.cash && d === penalty) causes.push({ code: "penalty-on-sheet", short: `penalty ${peso(penalty / 100)} on the sheet`, text: `The over is exactly the penalty (${peso(penalty / 100)}): the turnover sheet includes it. The penalty is kept apart, so take it out of the control total.` });
+  if (penalty && context.cash && d === -penalty) causes.push({ code: "penalty-not-paid", short: `penalty ${peso(penalty / 100)} not in the cash`, text: `The short is exactly the penalty (${peso(penalty / 100)}): the cash counted leaves it out. Was the penalty paid? If not, remove it from this batch.` });
+  if (gross && context.controlTotal !== undefined && toCents(context.controlTotal) === gross + fidelity && gross !== net) causes.push({ code: "gross", short: "amount paid typed, not the net", text: `The control total is the amount paid before incentives (${peso(gross / 100)}). Type the net total: amount paid less incentives, plus Fidelity.` });
+  else if (gross && gross !== net && size === gross - net) causes.push({ code: "incentives", short: "difference = the incentives", text: `The difference is exactly the batch's incentives (${peso((gross - net) / 100)}): check whether the ${where} was worked out with or without the incentives.` });
+  rows.forEach((row) => {
+    const months = Math.max(1, Math.round(row.months || 1)), monthlyNet = Math.round(toCents(row.net) / months), monthlyGross = Math.round(toCents(row.collected) / months);
+    for (const [perMonth, kind] of [[monthlyNet, "net"], [monthlyGross, "amount paid"]] as const) {
+      if (perMonth <= 0 || size % perMonth || size / perMonth > 6) continue;
+      const count = size / perMonth, sheetMonths = d > 0 ? months + count : months - count;
+      if (sheetMonths < 0) continue;
+      causes.push({ code: "months", short: `${row.label}: months paid?`, text: `${row.label}: the difference is ${count} month${count === 1 ? "" : "s"} of its payment (${peso(perMonth / 100)} ${kind} a month). Check the months paid: ${months} encoded, the ${where} may count ${sheetMonths}.` });
+      return;
+    }
+    const incentive = toCents(row.collected) - toCents(row.net);
+    if (incentive > 0 && size === incentive) causes.push({ code: "incentive", short: `${row.label}: incentive?`, text: `${row.label}: the difference is its incentive (${peso(incentive / 100)}). Check its incentive (Different incentives, No incentive, reactivation).` });
+  });
+  // Only a guess, so only when nothing matches exactly: an over on a sheet with no Fidelity typed.
+  if (!causes.length && !fidelity && d >= 100 && !context.cash) causes.push({ code: "fidelity-not-typed", short: "Fidelity on the sheet not typed?", text: `If the turnover sheet includes the MAS's Fidelity, type it under Fidelity: it is added to the total remittance.` });
+  if (size < 100) causes.push({ code: "centavos", short: "centavos only", text: `Centavos only: the total remittance ends in centavos the MAS rounded off. Note it (e.g. rounded) so it is settled without a search.` });
+  return causes.slice(0, 4);
+}
+
+/** The detected causes as a line kept with the recorded short or over (lib/turnover-variance.ts). */
+export const varianceCausesNote = (causes: VarianceCause[]) => causes.length ? `Likely: ${causes.map((cause) => cause.short).join("; ")}` : "";
+
 /** Control total − total remittance, in pesos: negative is short, positive is over, 0 matches; null when not comparable. */
 export function controlTotalDifference(controlTotal: unknown, totalRemittance: number | null, cash = false) {
   if (controlTotalProblem(controlTotal, totalRemittance, cash) || totalRemittance === null) return null;

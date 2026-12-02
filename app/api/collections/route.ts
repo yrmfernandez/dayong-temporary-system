@@ -4,7 +4,7 @@ import { normalizeOrNumber, orNumberProblem } from "@/lib/or-number";
 import { submitCashAfterSave } from "@/lib/remittance-workflow";
 import { createReadableId } from "@/lib/readable-id";
 import { manilaNow } from "@/lib/remittance-deadline";
-import { cashCountControlTotal, cashCountNote, cashCountsProblem, cashCountTotal, checkBackdate, controlTotalProblem, expectedCash, lateCheckDay, lateEntryReason, PAYMENT_REFERENCE_MAX, paymentReferenceProblem } from "@/lib/entry-controls";
+import { cashCountControlTotal, cashCountNote, cashCountsProblem, cashCountTotal, checkBackdate, controlTotalProblem, expectedCash, lateCheckDay, lateEntryReason, PAYMENT_REFERENCE_MAX, paymentReferenceProblem, type VarianceRow } from "@/lib/entry-controls";
 import { recordBatchTransfer } from "@/lib/clerk-cash";
 import { recordTurnoverVariance, TURNOVER_NOTE_MAX, varianceLabel } from "@/lib/turnover-variance";
 import { loadWorkCalendar } from "@/lib/work-calendar";
@@ -177,6 +177,7 @@ async function saveCollections(request: Request, user: SessionUser) {
       const timestamp = new Date().toISOString();
       const batchId = createReadableId("CBT");
       let grossCents = 0, remittanceCents = 0;
+      const causeRows: VarianceRow[] = [];
       for (const entry of entries) {
         const matches = data.accounts.filter((a) => a.memberNumber === String(entry.memberNumber ?? "").trim() && a.programId === entry.programId);
         if (matches.length !== 1) throw new Error("A unique active program enrollment was not found. A program deactivated for this member, or any account of a member marked Deceased, takes no collections.");
@@ -222,6 +223,7 @@ async function saveCollections(request: Request, user: SessionUser) {
         // Client totals are only a preview. Persist the authoritative server calculation.
         grossCents += Math.round(quote.gross * 100);
         remittanceCents += Math.round(kept.remittance * 100);
+        causeRows.push({ label: `Member ${account.memberNumber}`, collected: input.amount, net: kept.remittance, months: input.nopTo - input.nopFrom + 1 });
         const id = createReadableId("COL");
         const payment: AccountPayment = { ...input, id, enrollmentId: account.id, dateRemitted, mas: accountMas };
         payments.push(payment);
@@ -271,7 +273,7 @@ async function saveCollections(request: Request, user: SessionUser) {
         const settled = await settleHandover({ clearingId, kind: "Collections", entryIds: ids, batchTotal: totalRemittance, branch: selectedBranch.name, mas: accountable.name, accountableEmployeeId: accountable.id, dateRemitted });
         return { ids, grossCents, variance: settled?.variance ?? null, cashCount: false, handover: settled };
       }
-      const variance = await recordTurnoverVariance({ kind: "Collections", entryIds: ids, branch: selectedBranch.name, mas: accountable.name, accountableEmployeeId: accountable.id, dateRemitted, controlTotal: cashCount ? cashCountControlTotal(counted, penalty) : Math.round(Number(body.controlTotal) * 100) / 100, systemTotal: totalRemittance, note: cashCount ? cashCountNote(counted, penalty, controlNote, body.cashCount) : controlNote });
+      const variance = await recordTurnoverVariance({ kind: "Collections", entryIds: ids, branch: selectedBranch.name, mas: accountable.name, accountableEmployeeId: accountable.id, dateRemitted, controlTotal: cashCount ? cashCountControlTotal(counted, penalty) : Math.round(Number(body.controlTotal) * 100) / 100, systemTotal: totalRemittance, note: cashCount ? cashCountNote(counted, penalty, controlNote, body.cashCount) : controlNote, context: { fidelity, penalty, cash: cashCount, controlTotal: cashCount ? undefined : Number(body.controlTotal), rows: causeRows } });
       return { ids, grossCents, variance, cashCount, handover: null };
     });
     // Saved as DTO, the batch's Mark remitted clearing (the MAS's handover) gets no entries: removed, as nothing is encoded under it.

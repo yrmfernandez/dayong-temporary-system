@@ -35,6 +35,8 @@ const shiftMonths = (date: string, months: number) => { const day = new Date(`${
 const FIRST_YEAR = 2022;
 const reportYears = () => Array.from({ length: Number(manilaToday().slice(0, 4)) - FIRST_YEAR + 1 }, (_, index) => String(Number(manilaToday().slice(0, 4)) - index));
 const field = "h-8 w-full rounded-md border bg-background px-2 text-sm";
+// A type of transfer that is usually a payment received, not cash taken to the bank (GCash, Maya, InstaPay, transfers).
+const NON_CASH_TRANSFER = /g-?cash|maya|e-?wallet|insta-?pay|pesonet|transfer|online|fund ?transfer/i;
 // Section colours from the company's report.
 const tone = {
   sales: "bg-purple-700 text-white", collections: "bg-blue-950 text-white", expenses: "bg-lime-500 text-lime-950", cashFlow: "bg-amber-400 text-amber-950",
@@ -253,6 +255,7 @@ export function ClerkReport({ kind, review = false, employeeId: fixedEmployee, d
                 <Cash label="Sales Net" value={report.cash.salesNet} />
                 <Cash label="Collection Net" value={report.cash.collectionNet} />
                 {report.cash.nonCashNet !== 0 && <p className="flex justify-between gap-6 text-xs text-muted-foreground"><span>Bank / e-wallet (not cash, not counted)</span><span className="w-28 text-right">{money(report.cash.nonCashNet)}</span></p>}
+                {report.cash.nonCashNet !== 0 && <p className="flex justify-between gap-6 text-xs font-semibold"><span>Total Net (cash + non-cash)</span><span className="w-28 text-right">{money(report.cash.totalNet)}</span></p>}
                 <Cash label="Fidelity Bond" value={report.cash.fidelity} />
                 <Cash label="Penalty" value={report.cash.penalty} />
                 {/* The turnover sheet short (−) or over (+) on the clerk's batches, and cash that settled one (lib/turnover-variance.ts). */}
@@ -662,7 +665,7 @@ function CashPosition({ report, giveToFinance }: { report: Report; giveToFinance
       <dd className={`w-28 shrink-0 px-1 text-right tabular-nums ${color}`}>{money(value)}</dd>
     </div>
   );
-  const memo = cash.nonCashNet !== 0 || cash.nonCashRecorded !== 0;
+  const memo = cash.nonCashNet !== 0 || cash.nonCashRecorded !== 0 || cash.totalNet !== 0;
   return (
     <dl className="space-y-0.5">
       <div className="flex items-start justify-between gap-3 font-bold"><dt>Opening cash balance</dt><dd className={`w-28 shrink-0 px-1 text-right tabular-nums ${tone.cashBeg}`}>{money(cash.cashBeg)}</dd></div>
@@ -696,8 +699,11 @@ function CashPosition({ report, giveToFinance }: { report: Report; giveToFinance
 
       {memo && <div className="mt-2 rounded border border-dashed p-2 text-xs text-muted-foreground">
         <p className="font-semibold">Memo: not counted in cash</p>
-        {cash.nonCashNet !== 0 && <p className="flex justify-between gap-3"><span>Bank / e-wallet receipts</span><span className="tabular-nums">{money(cash.nonCashNet)}</span></p>}
-        {cash.nonCashRecorded !== 0 && <p className="flex justify-between gap-3"><span>Non-cash transfers recorded</span><span className="tabular-nums">{money(cash.nonCashRecorded)}</span></p>}
+        {/* Total net (owner, December 2, 2026): sales and collections net, cash and bank / e-wallet together. */}
+        <p className="flex justify-between gap-3"><span>Sales and collections net, cash</span><span className="tabular-nums">{money(Math.round((cash.salesNet + cash.collectionNet) * 100) / 100)}</span></p>
+        <p className="flex justify-between gap-3"><span>Bank / e-wallet receipts</span><span className="tabular-nums">{money(cash.nonCashNet)}</span></p>
+        <p className="flex justify-between gap-3 border-t pt-0.5 font-semibold text-foreground"><span>Total net (cash + non-cash)</span><span className="tabular-nums">{money(cash.totalNet)}</span></p>
+        {cash.nonCashRecorded !== 0 && <p className="flex justify-between gap-3 pt-1"><span>Non-cash transfers recorded</span><span className="tabular-nums">{money(cash.nonCashRecorded)}</span></p>}
       </div>}
     </dl>
   );
@@ -789,7 +795,11 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
   const editingDeposit = editing && !editingTurnover ? editing : null;
   const [deposit, setDeposit] = useState(editingDeposit
     ? { date: editingDeposit.date, bankAccount: editingDeposit.bankAccount, amount: String(editingDeposit.amount), transferType: editingDeposit.transferType, mas: editingDeposit.mas, remarks: editingDeposit.remarks, nonCash: editingDeposit.nonCash }
-    : { date: inPeriod, bankAccount: "DSRDPI", amount: "", transferType: "", mas: "", remarks: "", nonCash: false });
+    : { date: inPeriod, bankAccount: "DSRDPI", amount: "", transferType: "", mas: "", remarks: "", nonCash: null as boolean | null });
+  // From December 1, 2026 the clerk says which it is (owner, December 2, 2026: GCash and transfers typed by hand went to
+  // Bank deposits as cash out, as the not-cash box was left unticked, so Non-cash transfers recorded did not move).
+  const askCashOrNot = report.to >= CARRY_START;
+  const looksNonCash = NON_CASH_TRANSFER.test(deposit.transferType);
   const [turnover, setTurnover] = useState(editingTurnover
     ? { date: editingTurnover.date, receivedBy: editingTurnover.bankAccount, amount: String(editingTurnover.amount), mas: editingTurnover.mas, remarks: editingTurnover.remarks }
     : { date: inPeriod, receivedBy: lastFinanceReceiver(), amount: "", mas: "", remarks: "" });
@@ -864,10 +874,10 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
 
       {section === "deposit" && <form id="deposit-form" className="space-y-4" onSubmit={async (event) => {
         event.preventDefault();
-        if (editingDeposit) { if (await act({ action: "edit-deposit", id: editingDeposit.id, ...deposit, amount: Number(deposit.amount) })) onEditDone(); return; }
-        if (await act({ action: "add-deposit", ...deposit, date: report.from === report.to ? report.from : deposit.date, amount: Number(deposit.amount) })) setDeposit((current) => ({ ...current, amount: "", remarks: "" }));
+        if (editingDeposit) { if (await act({ action: "edit-deposit", id: editingDeposit.id, ...deposit, nonCash: deposit.nonCash === true, amount: Number(deposit.amount) })) onEditDone(); return; }
+        if (await act({ action: "add-deposit", ...deposit, nonCash: deposit.nonCash === true, date: report.from === report.to ? report.from : deposit.date, amount: Number(deposit.amount) })) setDeposit((current) => ({ ...current, amount: "", remarks: "", nonCash: null }));
       }}>
-        <FormTitle title={editingDeposit ? `Edit deposit ${editingDeposit.id}` : "Add cash forwarded to bank"} note="Cash out of this report: cash you deposited or sent to the bank. Cash handed to Finance at the office goes in Cash to Finance." />
+        <FormTitle title={editingDeposit ? `Edit deposit ${editingDeposit.id}` : askCashOrNot ? "Add bank deposit or non-cash transfer" : "Add cash forwarded to bank"} note={askCashOrNot ? "Cash you deposited at the bank is cash out. A GCash, bank transfer or online payment received is not cash: it is shown under Non-cash transfers recorded and takes no cash out. Cash handed to Finance at the office goes in Cash to Finance." : "Cash out of this report: cash you deposited or sent to the bank. Cash handed to Finance at the office goes in Cash to Finance."} />
         <div className="grid gap-3 sm:grid-cols-2">
           {/* The report's day (owner, October 23, 2026): to record a deposit on another day, open that day's report. */}
           <Field label="Date">{report.from === report.to
@@ -879,10 +889,14 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
           <Field label="MAS"><Input list="report-mas" value={deposit.mas} onChange={(event) => setDeposit({ ...deposit, mas: event.target.value })} /><datalist id="report-mas">{masNames.map((name) => <option key={name} value={name} />)}</datalist></Field>
           <Field label="Remarks * (with a number)"><Input value={deposit.remarks} onChange={(event) => setDeposit({ ...deposit, remarks: event.target.value })} placeholder="e.g. Ref 01101026001363" /></Field>
           {/* A bank or e-wallet payment kept for its details (owner, November 24, 2026): money already in the bank, so no cash out. */}
-          {report.to >= CARRY_START && <label className="flex items-start gap-2 text-sm sm:col-span-2"><input type="checkbox" className="mt-1" checked={deposit.nonCash} onChange={(event) => setDeposit({ ...deposit, nonCash: event.target.checked })} /><span>Bank / e-wallet payment (not cash): recorded for its details only; it takes no cash out. From {showDate(CARRY_START)} bank and e-wallet payments are not counted as cash on hand.</span></label>}
+          {askCashOrNot && <fieldset className="space-y-1.5 text-sm sm:col-span-2">
+            <legend className="mb-1 font-medium">What is it? *</legend>
+            <label className="flex items-start gap-2"><input type="radio" name="deposit-kind" className="mt-1" checked={deposit.nonCash === true} onChange={() => setDeposit({ ...deposit, nonCash: true })} /><span><strong>Non-cash transfer</strong> (GCash, bank transfer, online payment received): no cash out; counted in Non-cash transfers recorded.{looksNonCash && deposit.nonCash === null && <span className="ml-1 text-amber-700 dark:text-amber-400">Likely, from the type of transfer.</span>}</span></label>
+            <label className="flex items-start gap-2"><input type="radio" name="deposit-kind" className="mt-1" checked={deposit.nonCash === false} onChange={() => setDeposit({ ...deposit, nonCash: false })} /><span><strong>Cash deposited to the bank</strong>: cash out of the cash on hand (Bank deposits).</span></label>
+          </fieldset>}
         </div>
         <div className="flex gap-2">
-          <Button type="submit" size="sm" disabled={saving || !deposit.amount || !deposit.transferType.trim() || !/\d/.test(deposit.remarks)}>{editingDeposit ? "Save changes" : "Save deposit"}</Button>
+          <Button type="submit" size="sm" disabled={saving || !deposit.amount || !deposit.transferType.trim() || !/\d/.test(deposit.remarks) || (askCashOrNot && deposit.nonCash === null)}>{editingDeposit ? "Save changes" : deposit.nonCash ? "Save transfer" : "Save deposit"}</Button>
           {deposit.remarks.trim() !== "" && !/\d/.test(deposit.remarks) && <span className="self-center text-xs text-red-700 dark:text-red-400">Remarks need a number; letters only are not accepted.</span>}
           {editingDeposit && <Button type="button" size="sm" variant="outline" onClick={onEditDone}>Cancel</Button>}
         </div>
