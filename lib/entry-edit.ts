@@ -145,6 +145,9 @@ export async function followSlip(tx: Queryable, entryId: string, slipId: string,
   const [slip] = rowsOf<{ expected: number; actual: number }>(await tx.execute(sql`update remittances set gross_collection = round((coalesce(gross_collection, 0) + ${delta})::numeric, 2),
       difference = round((coalesce(total_remittance, 0) - coalesce(gross_collection, 0) - ${delta})::numeric, 2)
     where remittance_id = ${slipId} returning gross_collection::float8 as expected, coalesce(total_remittance, 0)::float8 as actual`));
+  // The slip's open short or over follows the corrected entry (owner, December 3, 2026).
+  const { followEntriesEdit } = await import("@/lib/turnover-variance");
+  await followEntriesEdit(tx, slipId, delta, `Entry ${entryId} corrected: expected ${delta > 0 ? "+" : ""}${delta.toFixed(2)}`);
   return { slipId, expectedChange: delta, expected: Number(slip?.expected ?? 0), difference: round(Number(slip?.actual ?? 0) - Number(slip?.expected ?? 0)) };
 }
 

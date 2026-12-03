@@ -186,6 +186,28 @@ export async function followSlipEdit(tx: Queryable, remittanceId: string, change
   return { id: row.variance_id, encodedByEmployeeId: text(row.encoded_by_employee_id), encodedAt: text(row.encoded_at), before: Number(row.difference), difference, settled: difference === 0 };
 }
 
+/**
+ * An entry on a slip with an open short or over was corrected (lib/entry-edit.ts followSlip): the expected amount moved
+ * by `change`, so the turnover's system total moves with it and the difference is worked out again; settled as "Entries
+ * corrected" (no cash short or over) when nothing is left. Owner, December 3, 2026: AMBASING, CHARNNY's CANCILLER batch
+ * was corrected +167.20 on December 2 while its short of 167.20 stayed against the old total, so after she matched the
+ * cash received her report showed a 167.20 over she did not hold. Returns what it did, or null.
+ */
+export async function followEntriesEdit(tx: Queryable, remittanceId: string, change: number, note: string) {
+  const t = schema.turnover_variances;
+  if (!remittanceId || !change) return null;
+  const [row] = await tx.select().from(t).where(and(eq(t.remittance_id, remittanceId), eq(t.status, "Open"))).for("update");
+  if (!row) return null;
+  const systemTotal = (toCents(Number(row.system_total)) + toCents(change)) / 100;
+  const difference = (toCents(Number(row.control_total)) - toCents(systemTotal)) / 100;
+  const actor = getEncoder();
+  await tx.update(t).set({
+    system_total: systemTotal, difference, note: [text(row.note), note].filter(Boolean).join(" | ").slice(0, 1000),
+    ...(difference === 0 ? { status: "Resolved", resolution: note.slice(0, 500), resolved_by_name: actor.name, resolved_at: actor.encodedAt, settlement: "Entries corrected", settled_cash: 0, settled_on: manilaNow().date } : {}),
+  }).where(eq(t.variance_id, row.variance_id));
+  return { id: row.variance_id, before: Number(row.difference), difference, settled: difference === 0 };
+}
+
 /** The Manila day a slip's open short or over was encoded: the clerk's report it is on (for that report's audit lock). */
 export async function openVarianceDayOfSlip(remittanceId: string) {
   const t = schema.turnover_variances;

@@ -102,6 +102,9 @@ export async function decideIncentive(input: { id: string; decision: string; rea
           status = case when status = 'Discrepancy' and round((coalesce(total_remittance, 0) + ${slip.expectedChange} - coalesce(gross_collection, 0))::numeric, 2) = 0 then 'Pending Approval' else status end
         where remittance_id = ${slip.slipId} returning difference::float8 as difference`));
       slip = { ...slip, difference: round(Number(moved?.difference ?? 0)) };
+      // The cash received moved too, so an open short or over keeps its difference (followSlip moved its system total).
+      const { followSlipEdit } = await import("@/lib/turnover-variance");
+      await followSlipEdit(tx, slip.slipId, slip.expectedChange, `Cash received moved with the incentive decision on ${id}`);
     }
     await tx.insert(schema.record_corrections).values({
       correction_id: createReadableId("COR"), module: "Incentive decision", record_id: id,

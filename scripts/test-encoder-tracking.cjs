@@ -5010,6 +5010,38 @@ test('the Entry Clerk edits a remittance waiting for approval to fix its short o
   } finally { globalThis.dayongClearingNotRequired = true; }
 });
 
+test('an entry corrected on a slip with an open short or over moves the turnover system total; settled as Entries corrected when nothing is left (December 3, 2026)', async () => {
+  const h = harness();
+  const rules = h.load('lib/account-rules.ts');
+  const today = rules.todayInManila(), month = today.slice(0, 7);
+  const next = rules.monthName(rules.monthIndex(month) + 1);
+  h.rows.Employees = [[], ['DPE-0001', '=encoder', 'BR-1', 'Entry Clerk', 'active']];
+  h.rows.Branches = [[], ['BR-1', 'BR-1', '', '', '', '', '', '', '', '', '', '', 'active']];
+  h.rows['Remittance Methods'] = [[], ['PMT-CASH', 'Cash', true, false, 'active']];
+  await seedAccount({ doi: month + '-01' });
+  await seed('employees', [{ employee_id: 'DPE-0001', full_name: '=encoder' }]);
+  await seedConfirmedCount();
+  const entry = { memberNumber: 'PH-1', programId: 'DP-1', monthFrom: next, monthTo: next, amountCollected: 350, nopFrom: 2, nopTo: 2, orNumber: '3061 C', orDate: today };
+  globalThis.dayongClearingNotRequired = false;
+  try {
+    const saved = await h.load('app/api/collections/route.ts').POST(request({ dto: true, branch: 'BR-1', mas: '', accountableEmployeeId: '', dateRemitted: today, collectedBy: 'DTO', paymentMethod: 'Cash', controlTotal: 300, collections: [entry] }));
+    assert.equal(saved.status, 201, JSON.stringify(await saved.clone().json()));
+    const slipId = (await lastSlip()).id;
+    const [link] = await query('select collection_id as id, amount::float8 as amount from remittance_collections where remittance_id = $1', [slipId]);
+    const variance = async () => (await query('select control_total::float8 as control, system_total::float8 as system, difference::float8 as difference, status, settlement from turnover_variances'))[0];
+    assert.deepEqual(await variance(), { control: 300, system: link.amount, difference: 300 - link.amount, status: 'Open', settlement: null });
+    const { inTransaction } = h.load('lib/db.ts'), { followSlip } = h.load('lib/entry-edit.ts'), { runAsSystem } = h.load('lib/encoder-context.ts');
+    // Part of the way: still open, worked out against the new total.
+    await runAsSystem(() => inTransaction((tx) => followSlip(tx, link.id, slipId, link.amount - 20)));
+    assert.deepEqual(await variance(), { control: 300, system: link.amount - 20, difference: 320 - link.amount, status: 'Open', settlement: null });
+    // The entry now matches what was handed over: no cash short, nothing left open.
+    await runAsSystem(() => inTransaction((tx) => followSlip(tx, link.id, slipId, 300)));
+    assert.deepEqual(await variance(), { control: 300, system: 300, difference: 0, status: 'Resolved', settlement: 'Entries corrected' });
+    const report = await h.load('lib/clerk-report.ts').buildClerkReport('daily', today, { employeeId: 'DPE-0001', name: '=encoder', branch: 'BR-1' });
+    assert.deepEqual([report.cash.turnoverShortOver, report.turnover.openCount], [0, 0]);
+  } finally { globalThis.dayongClearingNotRequired = true; }
+});
+
 test('approving an audit approves the report\'s remittances waiting for approval, all or none (November 19, 2026)', async () => {
   const h = harness();
   const rules = h.load('lib/account-rules.ts');
