@@ -44,6 +44,8 @@ type Dashboard = {
   remittances: Remittance[];
   clerks: Array<{ employeeId: string; name: string }>;
   canApprove: boolean;
+  /** Sees every Entry Clerk's remittances: approvers and Finance (December 3, 2026). */
+  canViewAll?: boolean;
   /** Finance or an Administrator: the Cash counts tab (cash counts and cash remitted to Finance). */
   canConfirmCash?: boolean;
   /** Administrators keep or forfeit an entry's incentive (lib/incentive-decision.ts). */
@@ -135,6 +137,7 @@ export default function RemittancesPage() {
   const waitingForPhotos = (data?.outstanding ?? []).filter((item) => item.remittanceStatus === "Outstanding" && !item.photoId && !item.cash && matches(item.id, item.accountableName, item.branch, item.encodedByName));
   const returned = (data?.outstanding ?? []).filter((item) => item.remittanceStatus === "Returned" && matches(item.id, item.accountableName, item.branch, item.encodedByName));
   const canApprove = Boolean(data?.canApprove);
+  const canViewAll = canApprove || Boolean(data?.canViewAll);
   const canConfirmCash = Boolean(data?.canConfirmCash);
   const canDelete = Boolean(data?.canDelete);
   const [deletingId, setDeletingId] = useState("");
@@ -205,13 +208,13 @@ export default function RemittancesPage() {
         <div>
           <span className="rounded-md bg-violet-95 px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-violet-30">Finance</span>
           <h1 className="mt-2 text-3xl font-black tracking-tight">Remittance</h1>
-          <p className="text-sm text-violet-30/80">{canApprove ? "Cash batches reach Pending Approval as soon as they are saved; bank and e-wallet batches once their receipt photo is attached. Click a remittance to see every entry on it, then approve or reject it here." : "Your cash batches go to Pending Approval as soon as they are saved; bank and e-wallet batches once their receipt photo is attached in My Entries."}</p>
+          <p className="text-sm text-violet-30/80">{canViewAll && !canApprove ? "Every Entry Clerk's remittances: pick an Entry Clerk to see only theirs. An Administrator approves or rejects them." : canApprove ? "Cash batches reach Pending Approval as soon as they are saved; bank and e-wallet batches once their receipt photo is attached. Click a remittance to see every entry on it, then approve or reject it here." : "Your cash batches go to Pending Approval as soon as they are saved; bank and e-wallet batches once their receipt photo is attached in My Entries."}</p>
         </div>
         <Button type="button" variant="outline" onClick={() => void load(clerk)} disabled={loading}><RefreshCw className={`mr-2 size-4 ${loading ? "animate-spin" : ""}`} />Refresh</Button>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {canApprove && (
+        {canViewAll && (
           <div className="space-y-1">
             <Label>Entry Clerk</Label>
             <SearchSelect aria-label="Entry Clerk" className="h-9" clearable placeholder="All Entry Clerks" value={clerk} onValueChange={setClerk} options={(data?.clerks ?? []).map((item) => ({ value: item.employeeId, label: item.name || item.employeeId, description: item.employeeId }))} />
@@ -271,7 +274,7 @@ export default function RemittancesPage() {
               // Opened by the fold button, or by opening its entries, its difference or its delete panel.
               const isOpen = unfolded.has(item.id) || viewingId === item.id || explainingId === item.id || deletingId === item.id || editingId === item.id;
               // The clerk's own remittances (an approver's list is everyone's; an Administrator may edit any). The server checks.
-              const canEdit = item.type !== "Fidelity" && (!canApprove || Boolean(data?.canDecideIncentive));
+              const canEdit = item.type !== "Fidelity" && (!canViewAll || Boolean(data?.canDecideIncentive));
               return (
               <div key={item.id} className="rounded-lg border p-4">
                 <div className="flex gap-3">

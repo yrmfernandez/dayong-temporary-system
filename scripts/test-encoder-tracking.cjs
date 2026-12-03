@@ -4170,6 +4170,13 @@ test('entries go to Pending Approval on their own once every receipt photo is at
   ready.setUser({ userId: 'USR-6', employeeId: 'DPE-6', name: 'Fin', roleNames: ['Finance'], permissions: {} });
   const finance = await (await ready.load('app/api/remittances/route.ts').GET()).json();
   assert.deepEqual([finance.canApprove, finance.canConfirmCash], [false, true], JSON.stringify(finance).slice(0, 200));
+  // Finance sees every Entry Clerk's remittances and their entries, without approving (December 3, 2026).
+  assert.equal(finance.canViewAll, true);
+  assert.deepEqual(finance.outstanding.map((item) => item.id), ['COL-X']);
+  assert.deepEqual(finance.clerks.map((item) => item.employeeId), ['DPE-7', 'DPE-8']);
+  const financeEntries = await (await ready.load('app/api/remittances/entries/route.ts').GET(new Request(`http://localhost/api/remittances/entries?id=${slips[0]}`))).json();
+  assert.equal(financeEntries.entries.length, 2);
+  assert.equal(own.canViewAll, false);
   ready.setUser({ userId: 'USR-9', employeeId: 'DPE-9', name: 'Approver', roleNames: ['Administrator'], permissions: { manageUsers: true } });
   // View entries: the approver sees every entry on the slip; another clerk cannot open it.
   const entriesRoute = ready.load('app/api/remittances/entries/route.ts');

@@ -6,8 +6,9 @@ import { createCashRemittance, decideCashRemittance, editRemittance, getRemittan
 import { canAccessPath, isAdministratorRole, isFinanceFamilyRole } from "@/lib/access-control";
 
 /**
- * Remittances for the signed-in user: an approver sees everyone's (optionally one Entry Clerk's, ?clerk=), anyone else
- * only what they encoded.
+ * Remittances for the signed-in user: an approver, or Finance (owner, December 3, 2026: "finance role, their remittances
+ * section they are treated as entry clerk, means they can't see all remittances"), sees everyone's (optionally one Entry
+ * Clerk's, ?clerk=); anyone else only what they encoded. Finance sees without approving (canApprove stays the approvers').
  */
 export async function GET(request?: Request) {
   const user=await getSessionUser();
@@ -15,11 +16,12 @@ export async function GET(request?: Request) {
   if(!canAccessPath(user,"/remittances"))return Response.json({error:"You do not have access to Remittances."},{status:403});
   try {
     const canApprove = await canManageUsers();
-    const clerk = canApprove ? (request ? new URL(request.url).searchParams.get("clerk")?.trim() ?? "" : "") : user.employeeId;
+    const canViewAll = canApprove || user.roleNames.some(isFinanceFamilyRole);
+    const clerk = canViewAll ? (request ? new URL(request.url).searchParams.get("clerk")?.trim() ?? "" : "") : user.employeeId;
     // Cash counts and cash remitted to Finance are confirmed by Finance or an Administrator (app/api/cash-counts,
     // app/api/finance-remittances), approvers or not (owner, December 1, 2026: Finance had no Cash counts tab).
     const canConfirmCash = user.roleNames.some((role) => isAdministratorRole(role) || isFinanceFamilyRole(role));
-    return Response.json({ ...(await getRemittanceDashboard(clerk)), canApprove, canConfirmCash, canDelete: canDeleteRecords(user), canDecideIncentive: user.roleNames.some(isAdministratorRole), clerk });
+    return Response.json({ ...(await getRemittanceDashboard(clerk)), canApprove, canViewAll, canConfirmCash, canDelete: canDeleteRecords(user), canDecideIncentive: user.roleNames.some(isAdministratorRole), clerk });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "Unable to load Remittances." }, { status: 500 });
   }
