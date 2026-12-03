@@ -264,6 +264,8 @@ async function saveCollections(request: Request, user: SessionUser) {
       // Pending cash of this MAS the clerk already holds (owner, December 2, 2026; lib/pending-cash.ts): that part of the
       // batch is not counted again, so the cash counted is compared with the rest. Checked and linked after the save below.
       const pendingAsked = cashCount && !dto ? pendingCashAsked(body.pendingCash) : 0;
+      // Bank or e-wallet pending of this MAS (owner, December 3, 2026): money already in the bank for these entries.
+      const bankPendingAsked = !handover && !cashCount && !paymentMethod.isCash && !dto ? pendingCashAsked(body.pendingCash) : 0;
       // A cash batch counts only its cash parts: Fidelity or penalty paid by GCash or bank is not in the cash.
       const expectedNow = (toCents(expectedCash(totalRemittance, penalty) ?? 0) - toCents(pendingAsked) - toCents(paidBy.split.nonCashExtras)) / 100;
       const controlProblem = handover ? "" : cashCount ? controlTotalProblem(counted, expectedNow, true, pendingAsked > 0) : controlTotalProblem(body.controlTotal, totalRemittance);
@@ -280,13 +282,18 @@ async function saveCollections(request: Request, user: SessionUser) {
       if (submissionId) await markCollectionSubmissionSaved(submissionId, ids, body.submissionCount);
       // A bank or e-wallet batch is recorded in Bank Deposits (non-cash) with its MAS and reference, from December 1, 2026,
       // with its Fidelity and penalty: they come with the transfer, not as cash (owner, December 2, 2026).
-      const pendingUsed = pendingAsked > 0 ? await applyPendingCash({ employeeId: getEncoder().employeeId, branch: selectedBranch.name, masEmployeeId: accountable.id, batch: "Collections", entryIds: ids, applied: body.pendingCash, batchTotal: totalRemittance }) : { total: 0, note: "" };
-      if (!handover) for (const transfer of paidBy.split.transfers) await recordBatchTransfer({ kind: "Collections", branch: selectedBranch.name, mas: accountable.name, method: transfer.method, reference: transfer.reference, amount: transfer.amount, entryIds: [batchId], parts: transfer.parts });
+      const pendingUsed = pendingAsked > 0 || bankPendingAsked > 0 ? await applyPendingCash({ employeeId: getEncoder().employeeId, branch: selectedBranch.name, masEmployeeId: accountable.id, batch: "Collections", entryIds: ids, applied: body.pendingCash, batchTotal: totalRemittance, cash: pendingAsked > 0 }) : { total: 0, note: "" };
+      // The bank or e-wallet pending taken is already in Bank Deposits (its line's record or its handover's): left out here.
+      let held = bankPendingAsked > 0 ? toCents(pendingUsed.total) : 0;
+      if (!handover) for (const transfer of paidBy.split.transfers) {
+        const off = Math.min(held, toCents(transfer.amount)); held -= off;
+        if (toCents(transfer.amount) - off > 0) await recordBatchTransfer({ kind: "Collections", branch: selectedBranch.name, mas: accountable.name, method: transfer.method, reference: transfer.reference, amount: (toCents(transfer.amount) - off) / 100, entryIds: [batchId], parts: transfer.parts });
+      }
       if (handover) {
         const settled = await settleHandover({ clearingId, kind: "Collections", entryIds: ids, batchTotal: totalRemittance, branch: selectedBranch.name, mas: accountable.name, accountableEmployeeId: accountable.id, dateRemitted });
         return { ids, grossCents, variance: settled?.variance ?? null, cashCount: false, handover: settled };
       }
-      const variance = await recordTurnoverVariance({ kind: "Collections", entryIds: ids, branch: selectedBranch.name, mas: accountable.name, accountableEmployeeId: accountable.id, dateRemitted, controlTotal: cashCount ? (toCents(totalRemittance) + toCents(counted || 0) - toCents(expectedNow)) / 100 : Math.round(Number(body.controlTotal) * 100) / 100, systemTotal: totalRemittance, note: cashCount ? [cashCountNote(counted || 0, penalty, controlNote, body.cashCount), pendingUsed.note].filter(Boolean).join(" | ") : controlNote, context: { fidelity, penalty, cash: cashCount, controlTotal: cashCount ? undefined : Number(body.controlTotal), rows: causeRows } });
+      const variance = await recordTurnoverVariance({ kind: "Collections", entryIds: ids, branch: selectedBranch.name, mas: accountable.name, accountableEmployeeId: accountable.id, dateRemitted, controlTotal: cashCount ? (toCents(totalRemittance) + toCents(counted || 0) - toCents(expectedNow)) / 100 : Math.round(Number(body.controlTotal) * 100) / 100, systemTotal: totalRemittance, note: cashCount ? [cashCountNote(counted || 0, penalty, controlNote, body.cashCount), pendingUsed.note].filter(Boolean).join(" | ") : [controlNote, pendingUsed.note].filter(Boolean).join(" | "), context: { fidelity, penalty, cash: cashCount, controlTotal: cashCount ? undefined : Number(body.controlTotal), rows: causeRows } });
       return { ids, grossCents, variance, cashCount, handover: null };
     });
     // Saved as DTO, the batch's Mark remitted clearing (the MAS's handover) gets no entries: removed, as nothing is encoded under it.

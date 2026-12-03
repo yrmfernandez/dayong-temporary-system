@@ -3691,7 +3691,7 @@ test('an Entry Clerk report counts only what that clerk encoded, grouped like th
   assert.equal(report.summaryLabel, '3RD WEEKLY REPORT');
   assert.deepEqual(report.collection.rows.map((row) => [row.label, row.accounts, row.gross, row.incentives, row.net, row.fidelity, row.penalty]), [['Jun 15, 2026', 1, 350, 50, 300, 20, 0], ['Jun 16, 2026', 1, 700, 100, 600, 0, 50]], 'by date; the other clerk\'s COL-3 is not counted');
   assert.deepEqual([report.newSales.total.accounts, report.newSales.total.gross, report.newSales.total.incentives], [1, 500, 50]);
-  assert.deepEqual(report.cash, { cashBeg: 0, cashBegEdit: null, salesNet: 450, collectionNet: 900, fidelity: 20, penalty: 50, turnoverShortOver: 0, turnoverSettled: 0, wholeAmountAdded: 0, pendingCash: 0, pendingTyped: 0, pendingReceived: 0, pendingEncoded: 0, pendingClosed: 0, pendingStill: 0, totalCashIn: 1420, carries: false, carriedFrom: [], openingMissing: false, nonCashNet: 0, nonCashRecorded: 0, fidelityNonCash: 0, penaltyNonCash: 0, handoverNonCash: 0, turnoverNonCash: 0, totalNet: 1420, expenses: 100, forwardedToBank: 0, turnedOverToFinance: 0, totalCashOut: 100, remainingCashOnHand: 1320, totals: 1420 }, 'the penalty is cash in');
+  assert.deepEqual(report.cash, { cashBeg: 0, cashBegEdit: null, salesNet: 450, collectionNet: 900, fidelity: 20, penalty: 50, turnoverShortOver: 0, turnoverSettled: 0, wholeAmountAdded: 0, pendingCash: 0, pendingTyped: 0, pendingReceived: 0, pendingEncoded: 0, pendingClosed: 0, pendingStill: 0, totalCashIn: 1420, carries: false, carriedFrom: [], openingMissing: false, nonCashNet: 0, nonCashRecorded: 0, fidelityNonCash: 0, penaltyNonCash: 0, handoverNonCash: 0, turnoverNonCash: 0, pendingBank: 0, pendingBankStill: 0, totalNet: 1420, expenses: 100, forwardedToBank: 0, turnedOverToFinance: 0, totalCashOut: 100, remainingCashOnHand: 1320, totals: 1420 }, 'the penalty is cash in');
   assert.deepEqual(report.masSummary.rows.map((row) => [row.name, row.sales.accounts, row.collections.accounts, row.collections.gross]), [['Maria', 1, 2, 1050]]);
   // Cash Beg is typed case by case (owner, October 13, 2026): the next week does not carry what was left.
   const next = await buildClerkReport('weekly', '2026-06-24', { employeeId: 'DPE-7', name: 'Clerk' });
@@ -3815,6 +3815,7 @@ test('from December 1, 2026 the cash is carried from a confirmed cash count: dai
 
 test('money in a handover for entries still to be encoded counts once: pending cash takes it off the over, before or after the handover closes (December 3, 2026)', async () => {
   const h = harness();
+  h.rows['Remittance Methods'] = [[], ['PMT-CASH', 'Cash', true, false, 'active'], ['PMT-BANK', 'Bank Transfer', false, true, 'active']];
   await h.sync();
   const pendingCash = h.load('lib/pending-cash.ts');
   const { runAsSystem } = h.load('lib/encoder-context.ts');
@@ -3876,6 +3877,32 @@ test('money in a handover for entries still to be encoded counts once: pending c
   const bankDay = await sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-3', masName: 'Ana', amount: 220, kind: 'Collections', date: '2026-12-04' }, clerk, '2026-12-04'));
   assert.deepEqual([bankDay.absorbed, bankDay.bankOver], [0, 220]);
   assert.equal((await query("select difference::float8 as d from turnover_variances where variance_id = 'TOV-B'"))[0].d, 220, 'the bank over stays');
+
+  // Pending paid by bank (December 3, 2026): takes the bank over, never cash; in Bank Deposits once.
+  await assert.rejects(() => sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-3', masName: 'Ana', amount: 50, date: '2026-12-04', paidBy: 'Bank Transfer' }, clerk, '2026-12-04')), /Enter the Bank Transfer reference no/);
+  await assert.rejects(() => sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-3', masName: 'Ana', amount: 50, date: '2026-12-04', paidBy: 'Foo', reference: '1' }, clerk, '2026-12-04')), /not an active remittance method/);
+  const bankLine = await sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-3', masName: 'Ana', amount: 220, kind: 'Collections', date: '2026-12-04', paidBy: 'Bank Transfer', reference: 'R1' }, clerk, '2026-12-04'));
+  assert.deepEqual([bankLine.absorbed, bankLine.nonCash], [220, true]);
+  assert.deepEqual(await query("select status, settlement from turnover_variances where variance_id = 'TOV-B'"), [{ status: 'Resolved', settlement: 'Pending cash recorded' }]);
+  assert.equal((await query('select deposit_id from pending_cash where pending_id = $1', [bankLine.id]))[0].deposit_id, null, 'the handover record already holds it');
+  // No over: the line is its own non-cash record, with the bank receipts and not cash.
+  const own = await sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-3', masName: 'Ana', amount: 100, kind: 'Collections', date: '2026-12-05', paidBy: 'Bank Transfer', reference: 'R2' }, clerk, '2026-12-05'));
+  const [ownDeposit] = await query("select d.amount::float8 as amount, d.non_cash, d.remarks, d.status from pending_cash p join bank_deposits d on d.deposit_id = p.deposit_id where p.pending_id = $1", [own.id]);
+  assert.deepEqual([ownDeposit.amount, ownDeposit.non_cash, ownDeposit.status], [100, true, 'Posted']);
+  assert.match(ownDeposit.remarks, new RegExp(`Ref R2 · Pending cash ${own.id}`));
+  const day5 = (await h.load('lib/clerk-report.ts').buildClerkReport('daily', '2026-12-05', { employeeId: 'DPE-7', name: 'Clerk', branch: 'AGDAO' }, 'AGDAO')).cash;
+  assert.deepEqual([day5.pendingCash, day5.pendingBank, day5.pendingBankStill], [0, 100, 320], 'not cash: 100 received that day, 320 still pending with the 220 of Dec 4');
+  assert.ok(day5.nonCashNet >= 100, 'with the bank receipts');
+  // A bank batch takes bank pending only; a cash batch only cash pending.
+  const apply = (cash, id) => sys(() => h.load('lib/db.ts').inTransaction(() => pendingCash.applyPendingCash({ employeeId: 'DPE-7', branch: 'AGDAO', masEmployeeId: 'MAS-3', batch: 'Collections', entryIds: ['COL-X'], applied: [{ id, amount: 50 }], batchTotal: 500, cash, today: '2026-12-05' })));
+  await assert.rejects(() => apply(true, own.id), /a cash batch takes only cash pending/);
+  assert.equal((await apply(false, own.id)).total, 50);
+  assert.deepEqual((await pendingCash.openPendingFor('DPE-7', 'AGDAO', 'MAS-3', 'Collections', false)).map((line) => [line.id, line.left]), [[bankLine.id, 220], [own.id, 50]]);
+  // Edited to cash while untouched: its record is voided.
+  const spare = await sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-3', masName: 'Ana', amount: 70, kind: 'Collections', date: '2026-12-05', paidBy: 'Bank Transfer', reference: 'R3' }, clerk, '2026-12-05'));
+  const [{ deposit_id: spareDeposit }] = await query('select deposit_id from pending_cash where pending_id = $1', [spare.id]);
+  await sys(() => pendingCash.editPendingCash(spare.id, { masEmployeeId: 'MAS-3', masName: 'Ana', amount: 70, kind: 'Collections', paidBy: '' }, by));
+  assert.deepEqual([(await query('select status from bank_deposits where deposit_id = $1', [spareDeposit]))[0].status, (await query('select deposit_id from pending_cash where pending_id = $1', [spare.id]))[0].deposit_id], ['Voided', null]);
 });
 
 test('pending cash per MAS: in the cash on hand until encoded, in parts or with new cash; the count holds it; closed rest leaves (owner, December 2, 2026)', async () => {

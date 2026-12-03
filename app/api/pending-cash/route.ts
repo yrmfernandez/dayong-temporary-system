@@ -22,8 +22,9 @@ export async function GET(request: Request) {
   }
   const batch = url.searchParams.get("kind") === "New Sales" ? "New Sales" : "Collections";
   try {
-    const open = await openPendingFor(user.employeeId, url.searchParams.get("branch") ?? "", url.searchParams.get("mas") ?? "", batch);
-    return Response.json({ success: true, lines: open.map((line) => ({ id: line.id, receivedOn: line.receivedOn, amount: line.amount, encoded: line.encoded, left: line.left, kind: line.kind, note: line.note })) }, { headers: { "Cache-Control": "private, no-store" } });
+    // ?cash=0: the bank or e-wallet lines, for a bank or e-wallet batch (owner, December 3, 2026).
+    const open = await openPendingFor(user.employeeId, url.searchParams.get("branch") ?? "", url.searchParams.get("mas") ?? "", batch, url.searchParams.get("cash") !== "0");
+    return Response.json({ success: true, lines: open.map((line) => ({ id: line.id, receivedOn: line.receivedOn, amount: line.amount, encoded: line.encoded, left: line.left, kind: line.kind, note: line.note, paidBy: line.paidBy, reference: line.reference })) }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return Response.json({ success: false, message: error instanceof Error ? error.message : "Unable to read the pending cash." }, { status: 400 });
   }

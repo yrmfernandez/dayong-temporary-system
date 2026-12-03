@@ -662,7 +662,8 @@ export default function CollectionsPage() {
   // Cash batch (owner, November 27, 2026): the clerk types the cash counted, compared with total remittance + penalty.
   // Pending cash of this MAS the clerk already holds (owner, December 2, 2026; lib/pending-cash.ts): not counted again.
   const accountableId = (cleared?.employeeName === mas ? cleared.employeeId : "") || (masStaff.find((staff) => staff.fullName === mas)?.employeeId ?? "");
-  const pending = usePendingCash({ enabled: isCashPayment && !dto && !handover && !returnedEdit, branch, masEmployeeId: accountableId, kind: "Collections", batchTotal: totalDue });
+  // A cash batch takes cash pending; a bank or e-wallet batch bank or e-wallet pending (owner, December 3, 2026).
+  const pending = usePendingCash({ enabled: !dto && !handover && !returnedEdit, branch, masEmployeeId: accountableId, kind: "Collections", batchTotal: totalDue, cash: isCashPayment });
   const cashDueAll = expectedCash(totalDue, penaltyAmount);
   // Fidelity or penalty paid by GCash or bank is not in the cash counted (lib/payment-parts.ts).
   const parts = splitParts({ remittance: totalRemittance ?? 0, method: paymentMethod, reference: paymentReference, fidelity: fidelityAmount, fidelityPaidBy: handover ? "" : paidBy.fidelity, fidelityReference: paidBy.fidelityReference, penalty: penaltyAmount, penaltyPaidBy: handover ? "" : paidBy.penalty, penaltyReference: paidBy.penaltyReference },
@@ -1082,7 +1083,7 @@ export default function CollectionsPage() {
           paymentReference: selectedPaymentMethod && !selectedPaymentMethod.isCash ? paymentReference.trim() : "",
           // Saved first; the approved remittance is created below once the receipt photo is attached.
           autoApproveRemittance: false,
-          ...(isCashPayment ? { cashCounted: cashCountTotal(cashCounts), cashCount: cleanCashCounts(cashCounts), pendingCash: pending.applied } : { controlTotal: Number(controlTotal) }),
+          ...(isCashPayment ? { cashCounted: cashCountTotal(cashCounts), cashCount: cleanCashCounts(cashCounts), pendingCash: pending.applied } : { controlTotal: Number(controlTotal), pendingCash: pending.applied }),
           controlTotalNote: controlTotalNote.trim(),
           penalty: penaltyAmount,
           penaltyNote: penaltyAmount > 0 ? penaltyNote.trim() : "",
@@ -2169,7 +2170,7 @@ export default function CollectionsPage() {
                 <span className="text-muted-foreground">{collections.length} {collections.length === 1 ? "entry" : "entries"}</span>
               </div>
               {!returnedEdit && handover && <HandoverSaveBar handover={handover} />}
-              {!returnedEdit && !handover && isCashPayment && <PendingCashBox pending={pending} mas={mas} />}
+              {!returnedEdit && !handover && !dto && <PendingCashBox pending={pending} mas={mas} />}
               {!returnedEdit && !handover && <ControlTotalField id="control-total" allowZero={isCashPayment && allowZeroCount} title="The net total the MAS wrote on the turnover sheet: amount collected less incentives, plus Fidelity. Not the total collections, and not copied from the summary." value={controlTotal} onChange={setControlTotal} note={controlTotalNote} onNoteChange={setControlTotalNote} totalRemittance={isCashPayment ? cashDue : totalDue} cash={isCashPayment} counts={cashCounts} onCountsChange={setCashCounts}
                 fidelity={fidelityAmount} penalty={penaltyAmount} onFidelityChange={setFidelity} rows={causeRows} />}
               {saveMessage && <div className="rounded-lg border bg-muted/40 px-3 py-1.5 text-xs sm:text-sm">{saveMessage}</div>}

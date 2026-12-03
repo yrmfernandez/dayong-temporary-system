@@ -467,7 +467,8 @@ export function NewSalesForm({ mode = "clerk" }: { mode?: "clerk" | "mas" }) {
   const saleTotalDue = totalSaleRemittance === null ? null : Math.round((totalSaleRemittance + fidelityAmount) * 100) / 100;
   // Cash batch (owner, November 27, 2026): the clerk types the cash counted, compared with total remittance + penalty.
   // Pending cash of this MAS the clerk already holds (owner, December 2, 2026; lib/pending-cash.ts): not counted again.
-  const pending = usePendingCash({ enabled: allCash && !masMode && !handover && !returnedEdit, branch, masEmployeeId: masStaff.find((staff) => staff.fullName === mas)?.employeeId ?? "", kind: "New Sales", batchTotal: saleTotalDue });
+  // A cash batch takes cash pending; a bank or e-wallet batch bank or e-wallet pending (owner, December 3, 2026).
+  const pending = usePendingCash({ enabled: !masMode && !handover && !returnedEdit, branch, masEmployeeId: masStaff.find((staff) => staff.fullName === mas)?.employeeId ?? "", kind: "New Sales", batchTotal: saleTotalDue, cash: allCash });
   const cashDueAll = expectedCash(saleTotalDue, penaltyAmount);
   // Fidelity or penalty paid by GCash or bank is not in the cash counted (lib/payment-parts.ts).
   const parts = splitParts({ remittance: totalSaleRemittance ?? 0, method: paymentMethod || "Cash", reference: paymentReference, fidelity: fidelityAmount, fidelityPaidBy: handover ? "" : paidBy.fidelity, fidelityReference: paidBy.fidelityReference, penalty: penaltyAmount, penaltyPaidBy: handover ? "" : paidBy.penalty, penaltyReference: paidBy.penaltyReference },
@@ -1592,7 +1593,7 @@ Is this cash part of that handover?`) ? "same"
             penaltyNote: penaltyAmount > 0 ? penaltyNote.trim() : "",
             fidelityAmount,
             fidelityPaidBy: paidBy.fidelity, fidelityReference: paidBy.fidelityReference, penaltyPaidBy: paidBy.penalty, penaltyReference: paidBy.penaltyReference,
-            ...(allCash ? { cashCounted: cashCountTotal(cashCounts), cashCount: cleanCashCounts(cashCounts), pendingCash: pending.applied } : { controlTotal: Number(controlTotal) }),
+            ...(allCash ? { cashCounted: cashCountTotal(cashCounts), cashCount: cleanCashCounts(cashCounts), pendingCash: pending.applied } : { controlTotal: Number(controlTotal), pendingCash: pending.applied }),
             controlTotalNote: controlTotalNote.trim(),
             paymentReference: allCash ? "" : paymentReference.trim(),
             submissionId: submissionId || undefined,
@@ -3310,7 +3311,7 @@ Is this cash part of that handover?`) ? "same"
           </div>
           {/* Its own line under the totals and buttons, so the totals keep their width (owner, December 1, 2026). */}
           {!masMode && !returnedEdit && handover && <HandoverSaveBar handover={handover} className="lg:order-last lg:basis-full" />}
-          {!masMode && !returnedEdit && !handover && allCash && <PendingCashBox pending={pending} mas={mas} />}
+          {!masMode && !returnedEdit && !handover && <PendingCashBox pending={pending} mas={mas} />}
           {!masMode && !returnedEdit && !handover && (
             <ControlTotalField id="sales-control-total" allowZero={allowZeroCount} title="The net total the MAS wrote on the turnover sheet: amount paid less MAS incentives, plus Fidelity. Not the total collections, and not copied from the summary." value={controlTotal} onChange={setControlTotal} note={controlTotalNote} onNoteChange={setControlTotalNote} totalRemittance={checkedTotal} cash={allCash} counts={cashCounts} onCountsChange={setCashCounts}
               fidelity={fidelityAmount} penalty={penaltyAmount} onFidelityChange={setFidelity} rows={causeRows} />

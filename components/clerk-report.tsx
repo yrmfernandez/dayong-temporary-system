@@ -739,6 +739,8 @@ function CashPosition({ report, giveToFinance }: { report: Report; giveToFinance
         <p className="flex justify-between gap-3"><span>Bank / e-wallet receipts</span><span className="tabular-nums">{money(cash.nonCashNet)}</span></p>
         {cash.handoverNonCash !== 0 && <p className="flex justify-between gap-3 pl-3"><span>of which in cash handovers</span><span className="tabular-nums">{money(cash.handoverNonCash)}</span></p>}
         {(cash.fidelityNonCash !== 0 || cash.penaltyNonCash !== 0) && <p className="flex justify-between gap-3 pl-3"><span>of which Fidelity and penalty</span><span className="tabular-nums">{money(Math.round((cash.fidelityNonCash + cash.penaltyNonCash) * 100) / 100)}</span></p>}
+        {(cash.turnoverNonCash ?? 0) !== 0 && <p className="flex justify-between gap-3 pl-3"><span>of which short / over on bank or e-wallet batches</span><span className="tabular-nums">{money(cash.turnoverNonCash)}</span></p>}
+        {(cash.pendingBank ?? 0) !== 0 && <p className="flex justify-between gap-3 pl-3"><span>of which pending bank or e-wallet (to be encoded)</span><span className="tabular-nums">{money(cash.pendingBank)}</span></p>}
         <p className="flex justify-between gap-3 border-t pt-0.5 font-semibold text-foreground"><span>Total net (all inflows, cash + non-cash)</span><span className="tabular-nums">{money(cash.totalNet)}</span></p>
         {cash.nonCashRecorded !== 0 && <p className="flex justify-between gap-3 pt-1"><span>Non-cash transfers recorded</span><span className="tabular-nums">{money(cash.nonCashRecorded)}</span></p>}
       </div>}

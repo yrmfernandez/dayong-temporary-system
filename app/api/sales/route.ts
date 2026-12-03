@@ -682,6 +682,8 @@ async function saveSales(request: Request, user: SessionUser) {
     // Pending cash of this MAS the clerk already holds (owner, December 2, 2026; lib/pending-cash.ts): that part of the
     // batch is not counted again, so the cash counted is compared with the rest. Checked and linked in the save below.
     const pendingAsked = cashCount ? pendingCashAsked((body as { pendingCash?: unknown }).pendingCash) : 0;
+    // Bank or e-wallet pending of this MAS (owner, December 3, 2026): checked once the batch method is known below.
+    const pendingTyped = cashCount ? 0 : pendingCashAsked((body as { pendingCash?: unknown }).pendingCash);
     // Paid by for the Fidelity and penalty (owner, December 2, 2026; lib/payment-parts.ts).
     const batchMethodName = transferMethod || String(body.sales[0]?.paymentMethod ?? "").trim() || "Cash";
     const batchMethod = (await getPaymentMethods()).find((item) => item.name.toLowerCase() === batchMethodName.toLowerCase()) ?? { id: "", name: batchMethodName, isCash: !transferMethod, requiresReference: false, status: "active" as const };
@@ -930,12 +932,18 @@ async function saveSales(request: Request, user: SessionUser) {
       // submissionCount: the sales on the batch when the clerk opened it; the MAS may have added more today since.
       if (submissionId) await markSubmissionSaved(submissionId, savedSales.map((saved) => saved.saleId), submissionBranch, body.submissionCount);
       if (savedSales[0] && (paidBy.fidelityPaidBy || paidBy.penaltyPaidBy)) await currentDb().update(schema.sales).set({ fidelity_paid_by: paidBy.fidelityPaidBy || null, fidelity_reference: paidBy.fidelityReference || null, penalty_paid_by: paidBy.penaltyPaidBy || null, penalty_reference: paidBy.penaltyReference || null }).where(eq(schema.sales.sale_id, savedSales[0].saleId));
-      if (!handover) for (const transfer of paidBy.split.transfers) await recordBatchTransfer({ kind: "New Sales", branch: body.branch.trim(), mas: body.mas.trim(), method: transfer.method, reference: transfer.reference, amount: transfer.amount, entryIds: savedSales.map((saved) => saved.saleId), parts: transfer.parts });
+      const bankPendingAsked = !handover && !batchMethod.isCash ? pendingTyped : 0;
+      const pendingUsed = !handover && (pendingAsked > 0 || bankPendingAsked > 0) ? await applyPendingCash({ employeeId: getEncoder().employeeId, branch: body.branch.trim(), masEmployeeId: selectedStaff.id, batch: "New Sales", entryIds: savedSales.map((saved) => saved.saleId), applied: (body as { pendingCash?: unknown }).pendingCash, batchTotal: totalRemittance, cash: pendingAsked > 0 }) : { total: 0, note: "" };
+      // The bank or e-wallet pending taken is already in Bank Deposits (its line's record or its handover's): left out here.
+      let held = bankPendingAsked > 0 ? toCents(pendingUsed.total) : 0;
+      if (!handover) for (const transfer of paidBy.split.transfers) {
+        const off = Math.min(held, toCents(transfer.amount)); held -= off;
+        if (toCents(transfer.amount) - off > 0) await recordBatchTransfer({ kind: "New Sales", branch: body.branch.trim(), mas: body.mas.trim(), method: transfer.method, reference: transfer.reference, amount: (toCents(transfer.amount) - off) / 100, entryIds: savedSales.map((saved) => saved.saleId), parts: transfer.parts });
+      }
       if (handover) {
         settled = await settleHandover({ clearingId, kind: "New Sales", entryIds: savedSales.map((saved) => saved.saleId), branch: body.branch.trim(), mas: body.mas.trim(), accountableEmployeeId: selectedStaff.id, dateRemitted: body.dateRemitted.trim(), batchTotal: totalRemittance });
         variance = settled?.variance ?? null;
       } else {
-        const pendingUsed = pendingAsked > 0 ? await applyPendingCash({ employeeId: getEncoder().employeeId, branch: body.branch.trim(), masEmployeeId: selectedStaff.id, batch: "New Sales", entryIds: savedSales.map((saved) => saved.saleId), applied: (body as { pendingCash?: unknown }).pendingCash, batchTotal: totalRemittance }) : { total: 0, note: "" };
         variance = await recordTurnoverVariance({ kind: "New Sales", entryIds: savedSales.map((saved) => saved.saleId), branch: body.branch.trim(), mas: body.mas.trim(), accountableEmployeeId: selectedStaff.id, dateRemitted: body.dateRemitted.trim(), controlTotal, systemTotal: totalRemittance, note: [controlNote, pendingUsed.note].filter(Boolean).join(" | "),
         context: { fidelity, penalty, cash: cashCount, controlTotal: cashCount ? undefined : controlTotal, rows: quotes.map((quote, index) => ({ label: `Sale #${index + 1}`, collected: Math.round((quote.remittance + quote.incentive) * 100) / 100, net: quote.remittance, months: 1 })) } });
       }

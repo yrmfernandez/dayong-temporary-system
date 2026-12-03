@@ -273,6 +273,8 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
   const pendingMoves = pendingFlow(pendingAll, inPeriod);
   const pendingCash = round(notes.pendingCash + pendingMoves.net);
   const pendingStill = pendingLeft(pendingAll);
+  // Bank or e-wallet pending (owner, December 3, 2026): with the bank receipts the day received, off when encoded; never cash.
+  const pendingBank = pendingFlow(pendingAll, inPeriod, "", false), pendingBankStill = pendingLeft(pendingAll, "", false);
   const cashBeg = carried ? carried.amount : typedCashBeg ? round(typedCashBeg.amount) : 0;
   // From CARRY_START bank and e-wallet payments are money already in the bank, not cash: on their own line, out of Cash In.
   const netOf = (list: DayEntry[]) => round(list.reduce((total, entry) => total + entry.amount - entry.incentive, 0));
@@ -291,7 +293,7 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
   const nonCashEntriesNet = netOf(nonCashEntries);
   // A short or over on a bank or e-wallet batch is money in the bank (owner, December 3, 2026), with the bank receipts.
   const turnoverNonCash = round(turnover.nonCashShortOver ?? 0);
-  const nonCashNet = round(nonCashEntriesNet + fidelityNonCash + penaltyNonCash + handoverNonCash + turnoverNonCash);
+  const nonCashNet = round(nonCashEntriesNet + fidelityNonCash + penaltyNonCash + handoverNonCash + turnoverNonCash + pendingBank.net);
   const fidelity = round(partTotal("fidelity", true) + fidelityLater);
   // Penalties paid in cash are cash the clerk receives with the batch, so they count in.
   const penalty = partTotal("penalty", true);
@@ -358,7 +360,7 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
       /** From CARRY_START: Cash Beg is the cash held at the start (carried from these confirmed counts); openingMissing: no count confirmed yet. */
       carries, carriedFrom: carried?.counts.map((count) => ({ id: count.id, branch: count.branch, date: count.date, amount: count.amount })) ?? [], openingMissing: carries && !carried?.counts.length,
       /** Bank and e-wallet payments (not cash), and Cash Flow records marked non-cash: shown, not counted. */
-      nonCashNet, nonCashRecorded, fidelityNonCash, penaltyNonCash, handoverNonCash, turnoverNonCash,
+      nonCashNet, nonCashRecorded, fidelityNonCash, penaltyNonCash, handoverNonCash, turnoverNonCash, pendingBank: pendingBank.net, pendingBankStill,
       /**
        * Every inflow of the period, cash and bank / e-wallet together (owner, December 2, 2026: "any inflow should be added
        * to total net"): the total cash receipts (sales and collections net, Fidelity, penalty, short / over, whole amount

@@ -34,6 +34,18 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Pending paid by bank or e-wallet (2026-12-03)
+
+- **Asked:** "what if Pending cash, to be encoded (per MAS) is also applies in non cash?" then "do it". Without it, when CABALLERO, JENNY encodes ALCARIA, EMERITA's 220 (in a bank-only handover), the open bank over and the new batch would count it twice in the bank receipts and Bank Deposits would get a second record.
+- **Done:**
+  - Migration **0066** (`pending_cash.paid_by`, `reference`, `deposit_id`).
+  - [pending-cash.ts](../lib/pending-cash.ts): a line has **Paid by** (blank = cash; an active non-cash method needs its reference). A bank line is never cash: `pendingFlow` / `pendingLeft` count cash lines by default, and [clerk-report.ts](../lib/clerk-report.ts) puts bank lines in the bank or e-wallet receipts (`pendingBank`, `pendingBankStill`; memo line). A cash line takes only a cash over and a bank line only a bank over ([turnover-variance.ts](../lib/turnover-variance.ts) `absorbPendingCash`, which now says how much came from a handover's record). A bank line is in Bank Deposits once: the part a handover already recorded is not recorded again, the rest is the line's own non-cash record (`deposit_id`), changed or voided with the line; when a bank-only handover closes, a bank line taken off its over drops that part from its own record (`releasePendingDeposit`, [mas-handover.ts](../lib/mas-handover.ts)).
+  - Saves: a bank or e-wallet batch on Collections or New Sales offers the MAS's bank pending in the save bar (`GET /api/pending-cash?cash=0`) and links it (`applyPendingCash` with `cash: false`; a cash batch takes only cash lines and the reverse); its Bank Deposits record leaves out the part linked.
+  - Report Notes tab: Paid by and reference on the form, the method on each line, cash and bank totals apart ([pending-cash-panel.tsx](../components/pending-cash-panel.tsx)).
+  - Tests added and updated. [fix-jenny-bank-pending-20261203.mts](../scripts/fix-jenny-bank-pending-20261203.mts) records Jenny's 220 as pending Bank Transfer (ref 2449884), which takes the bank over TOV-20261203071259-FCK5; run after the migration.
+- **In progress:** none.
+- **To do:** `npm run prod -- npm run db:migrate` before pushing; then run the Jenny script with --apply; commit and push; try it in a browser (a bank batch with bank pending in the save bar was not tested through the save route).
+
 ### An over paid by bank is not cash; pending cash is not taken off it (2026-12-03)
 
 - **Asked:** "in jenny report, there is over, she put it in the pending to be encoding but it becomes cash even it is not cash".

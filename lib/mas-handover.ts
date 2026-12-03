@@ -217,12 +217,15 @@ export async function settleHandover(input: { clearingId: string; kind: "New Sal
   // still to be encoded is not an over, or it counts twice (once as the over, once as pending cash). Open lines only,
   // nothing of them encoded or closed, not already taken off another short or over (lib/turnover-variance.ts).
   const pendingNotes: string[] = [];
-  // Only on a cash handover: a bank or e-wallet over is money in the bank, not the pending cash in the clerk's hands.
-  if (difference > 0 && handoverBatchMethod(lines).cash) {
+  // Pending lines of the handover's kind: cash lines for a cash handover, bank or e-wallet lines for a bank-only one.
+  if (difference > 0) {
+    const cashHandover = handoverBatchMethod(lines).cash;
     const { pendingInVariance } = await import("@/lib/turnover-variance");
+    const { releasePendingDeposit } = await import("@/lib/pending-cash");
     const open = rowsOf<{ id: string; amount: number }>(await currentDb().execute(sql`select p.pending_id as id, p.amount::float8 as amount from pending_cash p
       where p.employee_id = ${getEncoder().employeeId} and p.mas_employee_id = ${input.accountableEmployeeId} and lower(trim(p.branch)) = ${input.branch.trim().toLowerCase()}
         and p.received_on = ${text(row.cleared_date)}::date and p.status <> 'Voided' and p.closed_on is null
+        and (coalesce(trim(p.paid_by), '') = '') = ${cashHandover}
         and not exists (select 1 from pending_cash_uses u where u.pending_id = p.pending_id) order by p.row_seq`));
     for (const line of open) {
       if (difference <= 0) break;
@@ -230,6 +233,8 @@ export async function settleHandover(input: { clearingId: string; kind: "New Sal
       const take = Math.min(toCents(line.amount), toCents(difference));
       difference = (toCents(difference) - take) / 100;
       pendingNotes.push(`Pending cash ${line.id} recorded: −₱${(take / 100).toFixed(2)} (to be encoded, not an over)`);
+      // The handover records its bank lines in full below, so the line's own record leaves that part out.
+      if (!cashHandover) await releasePendingDeposit(line.id, take / 100);
     }
   }
   const kinds = [Number(totals?.sales) ? "New Sales" : "", Number(totals?.collections) ? "Collections" : ""].filter(Boolean).join(" + ") || input.kind;

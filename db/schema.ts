@@ -701,6 +701,14 @@ export const pending_cash = pgTable("pending_cash", {
   close_reason: text(),
   closed_on: day("closed_on"),
   closed_by_name: text(),
+  /**
+   * Paid by (owner, December 3, 2026): blank is cash (in the cash on hand); a bank or e-wallet method with its reference is
+   * money in the bank, with the bank receipts, never cash. deposit_id: the line's own Bank Deposits record, for the part
+   * not already recorded by a handover.
+   */
+  paid_by: text(),
+  reference: text(),
+  deposit_id: text(),
   ...encoder(),
 }, (t) => [
   index("pending_cash_clerk_idx").on(t.employee_id, t.received_on),

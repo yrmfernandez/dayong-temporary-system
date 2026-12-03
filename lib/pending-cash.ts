@@ -28,6 +28,13 @@ import { toCents } from "@/lib/money";
  *
  * The lines belong to the clerk who recorded them (cash on hand is per clerk and branch). Not flagged in Exceptions or
  * Audits (owner, December 2, 2026: it is counted in their cash on hand, and may be remitted to Finance the same day).
+ *
+ * Paid by (owner, December 3, 2026: "what if Pending cash, to be encoded (per MAS) is also applies in non cash?"): a line
+ * paid by bank or e-wallet, with its reference, is money in the bank for entries still to be encoded. It is never cash:
+ * the report counts it with the bank or e-wallet receipts the day received and off when encoded, like cash pending in the
+ * cash on hand. It takes only a bank or e-wallet over (a cash line only a cash over), and it is in Bank Deposits once: the
+ * part a handover already recorded is not recorded again; the rest is the line's own non-cash record (deposit_id). A bank
+ * or e-wallet batch that encodes it takes it in its save bar, and its own Bank Deposits record leaves that part out.
  */
 const text = (value: unknown) => String(value ?? "").trim();
 const round = (value: number) => Math.round(value * 100) / 100;
@@ -44,6 +51,8 @@ export type PendingLine = {
   /** As of the day asked for: encoded by batches, closed, and still pending. */
   encoded: number; closed: number; left: number; status: "Not encoded" | "Partly encoded" | "Encoded" | "Closed";
   closeKind: string; closeReason: string; closedOn: string; uses: PendingUse[]; recordedBy: string;
+  /** Paid by: "" is cash; otherwise the bank or e-wallet method, its reference, and the line's own Bank Deposits record. */
+  paidBy: string; reference: string; cash: boolean; depositId: string;
 };
 
 /** The line as of the end of `day` (uses and a closing after it do not count yet). */
@@ -60,6 +69,7 @@ function lineAsOf(row: typeof lines.$inferSelect, rowUses: Array<typeof uses.$in
     closeKind: closed ? text(row.close_kind) : "", closeReason: closed ? text(row.close_reason) : "", closedOn: closed ? text(row.closed_on) : "",
     uses: counted.map((use) => ({ id: use.use_id, entryKind: use.entry_kind, entryIds: use.entry_ids ?? [], amount: Number(use.amount), appliedOn: text(use.applied_on), by: text(use.encoded_by_name) })),
     recordedBy: text(row.encoded_by_name),
+    paidBy: text(row.paid_by), reference: text(row.reference), cash: !text(row.paid_by), depositId: text(row.deposit_id),
   };
 }
 
@@ -88,8 +98,9 @@ export async function pendingLines(employeeId: string, day: string, branch = "")
  * closing the rest takes it out. So any report, carried or not, and a cash count (which holds the pending cash) agree.
  * `inRange(day)` says which days count; lines read as of the last day.
  */
-export function pendingFlow(list: PendingLine[], inRange: (day: string) => boolean, branch = "") {
-  const mine = list.filter((line) => !branch || branchKey(line.branch) === branchKey(branch));
+export function pendingFlow(list: PendingLine[], inRange: (day: string) => boolean, branch = "", cash = true) {
+  // Cash lines by default (the cash on hand); cash = false: the bank or e-wallet lines (the bank receipts).
+  const mine = list.filter((line) => line.cash === cash && (!branch || branchKey(line.branch) === branchKey(branch)));
   const received = round(mine.filter((line) => inRange(line.receivedOn)).reduce((total, line) => total + line.amount, 0));
   const encoded = round(mine.reduce((total, line) => total + line.uses.filter((use) => inRange(use.appliedOn)).reduce((sum, use) => sum + use.amount, 0), 0));
   const closed = round(mine.filter((line) => line.closedOn && inRange(line.closedOn)).reduce((total, line) => total + line.closed, 0));
@@ -97,7 +108,7 @@ export function pendingFlow(list: PendingLine[], inRange: (day: string) => boole
 }
 
 /** The cash still pending at the end of a day, from lines read as of that day. */
-export const pendingLeft = (list: PendingLine[], branch = "") => round(list.filter((line) => !branch || branchKey(line.branch) === branchKey(branch)).reduce((total, line) => total + line.left, 0));
+export const pendingLeft = (list: PendingLine[], branch = "", cash = true) => round(list.filter((line) => line.cash === cash && (!branch || branchKey(line.branch) === branchKey(branch))).reduce((total, line) => total + line.left, 0));
 
 function lineFields(input: Record<string, unknown>) {
   const amount = round(Number(input.amount));
@@ -106,13 +117,54 @@ function lineFields(input: Record<string, unknown>) {
   if (!masName) throw new Error("Choose the MAS whose cash this is.");
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter the amount received.");
   if (!(PENDING_KINDS as readonly string[]).includes(kind)) throw new Error("Choose Collections, New Sales or Both.");
-  return { mas_name: masName, mas_employee_id: masEmployeeId || null, entry_kind: kind, amount, note: text(input.note).slice(0, 300) || null };
+  const paidBy = text(input.paidBy).slice(0, 60), reference = text(input.reference).slice(0, 100);
+  const nonCash = Boolean(paidBy) && paidBy.toLowerCase() !== "cash";
+  if (nonCash && !reference) throw new Error(`Enter the ${paidBy} reference no.`);
+  return { mas_name: masName, mas_employee_id: masEmployeeId || null, entry_kind: kind, amount, note: text(input.note).slice(0, 300) || null, paid_by: nonCash ? paidBy : null, reference: nonCash ? reference : null };
+}
+
+/** Paid by must be an active bank or e-wallet method (Master Data); blank or Cash is cash. */
+async function assertPaidBy(paidBy: string | null) {
+  if (!paidBy) return;
+  const { getPaymentMethods } = await import("@/lib/remittance-methods");
+  const method = (await getPaymentMethods()).find((item) => item.status === "active" && item.name.toLowerCase() === paidBy.toLowerCase());
+  if (!method) throw new Error(`Paid by: ${paidBy} is not an active remittance method.`);
+  if (method.isCash) throw new Error(`Paid by: ${paidBy} is a cash method; leave Paid by on Cash.`);
+}
+
+/** The line's own Bank Deposits record (non-cash): made, changed or voided with the line. */
+async function writeLineDeposit(row: { pending_id: string; deposit_id: string | null; received_on: string }, fields: ReturnType<typeof lineFields>, amount: number, clerk: { employeeId: string; name: string; branch: string }) {
+  const { addDeposit } = await import("@/lib/clerk-cash");
+  const depositsTable = schema.bank_deposits;
+  if (row.deposit_id) await currentDb().update(depositsTable).set({ status: "Voided", void_reason: `Pending cash ${row.pending_id} changed` }).where(eq(depositsTable.deposit_id, row.deposit_id));
+  let depositId: string | null = null;
+  if (fields.paid_by && amount > 0) {
+    const saved = await addDeposit({ date: text(row.received_on), amount, bankAccount: fields.paid_by, transferType: fields.paid_by, mas: fields.mas_name, remarks: `Ref ${fields.reference} · Pending cash ${row.pending_id}`, nonCash: true }, clerk);
+    depositId = saved.id;
+  }
+  await currentDb().update(lines).set({ deposit_id: depositId }).where(eq(lines.pending_id, row.pending_id));
+}
+
+/**
+ * Part of a bank or e-wallet line is in a handover's record (lib/mas-handover.ts settleHandover records every line of a
+ * bank-only handover): its own record drops that part, voided when nothing is left.
+ */
+export async function releasePendingDeposit(pendingId: string, amount: number) {
+  const [row] = await currentDb().select().from(lines).where(eq(lines.pending_id, pendingId)).for("update");
+  if (!row?.deposit_id || !(amount > 0)) return;
+  const depositsTable = schema.bank_deposits;
+  const [deposit] = await currentDb().select().from(depositsTable).where(eq(depositsTable.deposit_id, row.deposit_id)).for("update");
+  if (!deposit || deposit.status === "Voided") return;
+  const left = round(Number(deposit.amount) - amount);
+  await currentDb().update(depositsTable).set(left > 0 ? { amount: left } : { status: "Voided", void_reason: `In the handover's record (pending cash ${pendingId})` }).where(eq(depositsTable.deposit_id, row.deposit_id));
+  if (left <= 0) await currentDb().update(lines).set({ deposit_id: null }).where(eq(lines.pending_id, pendingId));
 }
 
 /** Records a line on the clerk's report of `received_on` (from CARRY_START, not after today). */
 export async function addPendingCash(input: Record<string, unknown>, clerk: { employeeId: string; name: string; branch: string }, today = manilaNow().date) {
   getEncoder();
   const fields = lineFields(input), receivedOn = text(input.date);
+  await assertPaidBy(fields.paid_by);
   if (!text(clerk.branch)) throw new Error("Choose the branch of the report.");
   if (!validDate(receivedOn) || receivedOn < CARRY_START) throw new Error(`Pending cash per MAS is recorded from ${CARRY_START}.`);
   if (receivedOn > today) throw new Error("The day received cannot be after today.");
@@ -120,13 +172,17 @@ export async function addPendingCash(input: Record<string, unknown>, clerk: { em
   // The MAS's over of that day already counted this money (owner, December 3, 2026): it is taken off the over, so it counts once.
   const { absorbPendingCash, openNonCashOver } = await import("@/lib/turnover-variance");
   const where = { clerkEmployeeId: clerk.employeeId, masEmployeeId: text(fields.mas_employee_id), branch: clerk.branch, day: receivedOn };
+  const nonCash = Boolean(fields.paid_by);
   const { absorbed, bankOver } = await inTransaction(async (tx) => {
     await currentDb().insert(lines).values({ pending_id: id, employee_id: clerk.employeeId, employee_name: clerk.name, branch: clerk.branch, received_on: receivedOn, status: "Open", ...fields, ...encodedBy() });
-    const taken = await absorbPendingCash(tx, { pendingId: id, ...where, amount: fields.amount });
+    // A cash line takes a cash over, a bank or e-wallet line a bank or e-wallet over.
+    const taken = await absorbPendingCash(tx, { pendingId: id, ...where, amount: fields.amount, nonCash });
+    // Bank or e-wallet: in Bank Deposits once; what a handover's record already holds is not recorded again.
+    if (nonCash) await writeLineDeposit({ pending_id: id, deposit_id: null, received_on: receivedOn }, fields, round(fields.amount - taken.inHandover), clerk);
     // A bank or e-wallet over that day is not this cash (owner, December 3, 2026): said in the message, not taken off.
-    return { absorbed: taken, bankOver: await openNonCashOver(tx, where) };
+    return { absorbed: taken.taken, bankOver: nonCash ? 0 : await openNonCashOver(tx, where) };
   });
-  return { id, absorbed, bankOver };
+  return { id, absorbed, bankOver, nonCash };
 }
 
 /** Refuses to void or change a line already taken off a short or over (absorbPendingCash), which would count it twice again. */
@@ -148,12 +204,15 @@ const owns = (row: typeof lines.$inferSelect, by: { employeeId: string; isAdmin:
 export async function editPendingCash(id: string, input: Record<string, unknown>, by: { employeeId: string; isAdmin: boolean }) {
   getEncoder();
   const fields = lineFields(input);
+  await assertPaidBy(fields.paid_by);
   await inTransaction(async () => {
     const row = await lockLine(id);
     if (!owns(row, by)) throw new Error("You can edit only pending cash you recorded.");
     if ((await usesOf(row.pending_id)).length || row.closed_on) throw new Error("Part of this pending cash is already encoded or closed: it can no longer be edited. Close the rest instead.");
     await assertNotInVariance(row.pending_id);
     await currentDb().update(lines).set(fields).where(eq(lines.pending_id, row.pending_id));
+    // Its own Bank Deposits record follows (made, changed, or voided when it is cash now).
+    if (row.deposit_id || fields.paid_by) await writeLineDeposit(row, fields, fields.amount, { employeeId: row.employee_id, name: text(row.employee_name), branch: row.branch });
   });
 }
 
@@ -167,6 +226,7 @@ export async function voidPendingCash(id: string, reason: string, by: { employee
     if ((await usesOf(row.pending_id)).length || row.closed_on) throw new Error("Part of this pending cash is already encoded or closed: it cannot be voided. Close the rest instead.");
     await assertNotInVariance(row.pending_id);
     await currentDb().update(lines).set({ status: "Voided", void_reason: text(reason).slice(0, 300) }).where(eq(lines.pending_id, row.pending_id));
+    if (row.deposit_id) await currentDb().update(schema.bank_deposits).set({ status: "Voided", void_reason: `Pending cash ${row.pending_id} voided` }).where(eq(schema.bank_deposits.deposit_id, row.deposit_id));
   });
 }
 
@@ -190,9 +250,10 @@ export async function closePendingCash(id: string, input: { kind?: unknown; reas
 const kindFits = (lineKind: string, batch: "Collections" | "New Sales") => lineKind === "Both" || lineKind === batch;
 
 /** The clerk's lines of a MAS for a branch with cash still pending now, oldest first, for a batch's save bar. */
-export async function openPendingFor(employeeId: string, branch: string, masEmployeeId: string, batch: "Collections" | "New Sales") {
+export async function openPendingFor(employeeId: string, branch: string, masEmployeeId: string, batch: "Collections" | "New Sales", cash = true) {
   if (!text(masEmployeeId) || !text(branch)) return [];
-  return (await pendingLines(employeeId, "9999-12-31", branch)).filter((line) => line.masEmployeeId === text(masEmployeeId) && line.left > 0 && kindFits(line.kind, batch) && !line.closedOn);
+  // A cash batch takes cash lines, a bank or e-wallet batch bank or e-wallet lines.
+  return (await pendingLines(employeeId, "9999-12-31", branch)).filter((line) => line.cash === cash && line.masEmployeeId === text(masEmployeeId) && line.left > 0 && kindFits(line.kind, batch) && !line.closedOn);
 }
 
 /** How much of each line to take, oldest first, up to `total` (what the save bar fills in). */
@@ -212,7 +273,8 @@ export const pendingCashAsked = (applied: unknown) => round((Array.isArray(appli
  * the batch's branch and MAS and kind, with that much still pending; together no more than the batch's total
  * remittance. Locks the lines, so two saves cannot take the same cash. Returns the total taken and a note.
  */
-export async function applyPendingCash(input: { employeeId: string; branch: string; masEmployeeId: string; batch: "Collections" | "New Sales"; entryIds: string[]; applied: unknown; batchTotal: number; today?: string }) {
+export async function applyPendingCash(input: { employeeId: string; branch: string; masEmployeeId: string; batch: "Collections" | "New Sales"; entryIds: string[]; applied: unknown; batchTotal: number; today?: string; cash?: boolean }) {
+  const cash = input.cash !== false;
   const wanted = (Array.isArray(input.applied) ? input.applied : [])
     .map((item) => ({ id: text((item as { id?: unknown })?.id), amount: round(Number((item as { amount?: unknown })?.amount)) }))
     .filter((item) => item.id && Number.isFinite(item.amount) && item.amount > 0);
@@ -228,6 +290,7 @@ export async function applyPendingCash(input: { employeeId: string; branch: stri
     if (text(row.mas_employee_id) !== text(input.masEmployeeId)) throw new Error(`Pending cash ${row.pending_id} is ${row.mas_name}'s, not this batch's MAS.`);
     if (!kindFits(row.entry_kind, input.batch)) throw new Error(`Pending cash ${row.pending_id} is for ${row.entry_kind}, not ${input.batch}.`);
     if (row.closed_on) throw new Error(`Pending cash ${row.pending_id} is closed.`);
+    if (!text(row.paid_by) !== cash) throw new Error(`Pending cash ${row.pending_id} is ${text(row.paid_by) || "cash"}: ${cash ? "a cash batch takes only cash pending" : "a bank or e-wallet batch takes only bank or e-wallet pending"}.`);
     const line = lineAsOf(row, await usesOf(row.pending_id), "9999-12-31");
     if (toCents(item.amount) > toCents(line.left)) throw new Error(`Only ₱${line.left.toFixed(2)} of pending cash ${row.pending_id} is still pending.`);
     await currentDb().insert(uses).values({ use_id: createReadableId("PNU"), pending_id: row.pending_id, entry_kind: input.batch, entry_ids: input.entryIds, amount: item.amount, applied_on: today, ...encodedBy() });

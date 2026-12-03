@@ -191,19 +191,22 @@ export async function clerkTurnover(employeeId: string, from: string, to: string
  * worked out again, settled as "Pending cash recorded" when nothing is left. The note names the pending line, so it can
  * no longer be voided or edited without correcting the over (pendingInVariance). Returns how much was taken off.
  */
-export async function absorbPendingCash(tx: Queryable, input: { pendingId: string; clerkEmployeeId: string; masEmployeeId: string; branch: string; day: string; amount: number }) {
+export async function absorbPendingCash(tx: Queryable, input: { pendingId: string; clerkEmployeeId: string; masEmployeeId: string; branch: string; day: string; amount: number; nonCash?: boolean }) {
   const t = schema.turnover_variances;
-  if (!input.masEmployeeId || !(input.amount > 0)) return 0;
+  // inHandover: taken off a handover's over, whose record (bank or e-wallet) already holds that money.
+  if (!input.masEmployeeId || !(input.amount > 0)) return { taken: 0, inHandover: 0 };
   const overs = await tx.select().from(t).where(and(eq(t.status, "Open"), eq(t.encoded_by_employee_id, input.clerkEmployeeId), eq(t.accountable_employee_id, input.masEmployeeId),
     sql`lower(trim(coalesce(${t.branch}, ''))) = ${input.branch.trim().toLowerCase()}`, sql`${t.date_remitted} = ${input.day}::date`, sql`${t.difference} > 0`)).orderBy(t.row_seq).for("update");
   let left = toCents(input.amount);
   const actor = getEncoder();
-  // Only a cash over: one on a bank or e-wallet batch is money in the bank, so pending cash cannot be it.
+  // A cash line takes only a cash over; a bank or e-wallet line only a bank or e-wallet over (owner, December 3, 2026).
   const nonCash = await nonCashVarianceIds(tx, overs.map((row) => row.variance_id));
-  for (const row of overs.filter((item) => !nonCash.has(item.variance_id))) {
+  let inHandover = 0;
+  for (const row of overs.filter((item) => nonCash.has(item.variance_id) === (input.nonCash === true))) {
     if (left <= 0) break;
     const take = Math.min(left, toCents(Number(row.difference)));
     left -= take;
+    if (text(row.note).startsWith("Handover CLR-")) inHandover += take;
     const difference = (toCents(Number(row.difference)) - take) / 100, controlTotal = (toCents(Number(row.control_total)) - take) / 100;
     const note = `Pending cash ${input.pendingId} recorded: −₱${(take / 100).toFixed(2)} (to be encoded, not an over)`;
     await tx.update(t).set({
@@ -216,7 +219,7 @@ export async function absorbPendingCash(tx: Queryable, input: { pendingId: strin
         status = case when status = 'Discrepancy' and round((coalesce(total_remittance, 0) - ${take / 100} - coalesce(gross_collection, 0))::numeric, 2) = 0 then 'Pending Approval' else status end
       where remittance_id = ${row.remittance_id} and status in ('Pending Approval', 'Discrepancy')`);
   }
-  return (toCents(input.amount) - left) / 100;
+  return { taken: (toCents(input.amount) - left) / 100, inHandover: inHandover / 100 };
 }
 
 /** The clerk's open overs of a MAS, branch and day remitted on a bank or e-wallet batch: money in the bank, not pending cash. */
