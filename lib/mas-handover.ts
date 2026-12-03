@@ -217,7 +217,8 @@ export async function settleHandover(input: { clearingId: string; kind: "New Sal
   // still to be encoded is not an over, or it counts twice (once as the over, once as pending cash). Open lines only,
   // nothing of them encoded or closed, not already taken off another short or over (lib/turnover-variance.ts).
   const pendingNotes: string[] = [];
-  if (difference > 0) {
+  // Only on a cash handover: a bank or e-wallet over is money in the bank, not the pending cash in the clerk's hands.
+  if (difference > 0 && handoverBatchMethod(lines).cash) {
     const { pendingInVariance } = await import("@/lib/turnover-variance");
     const open = rowsOf<{ id: string; amount: number }>(await currentDb().execute(sql`select p.pending_id as id, p.amount::float8 as amount from pending_cash p
       where p.employee_id = ${getEncoder().employeeId} and p.mas_employee_id = ${input.accountableEmployeeId} and lower(trim(p.branch)) = ${input.branch.trim().toLowerCase()}

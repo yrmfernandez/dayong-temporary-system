@@ -145,8 +145,23 @@ export async function reopenVariance(tx: Queryable, remittanceId: string) {
 const manilaDayOf = (value: string) => value ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date(value)) : "";
 
 /**
+ * The short or overs (by ID) whose batch was paid by bank or e-wallet (owner, December 3, 2026: CABALLERO, JENNY's
+ * ALCARIA, EMERITA handover was 1,686 all by bank transfer for 1,466, and the 220 over counted as cash on hand): their
+ * entries' method is not a cash method (Master Data; blank is cash). Such a difference is money in the bank, not cash.
+ */
+export async function nonCashVarianceIds(db: Queryable, ids: string[]) {
+  if (!ids.length) return new Set<string>();
+  const result = await db.execute(sql`select v.variance_id as id from turnover_variances v where v.variance_id in (${sql.join(ids.map((id) => sql`${id}`), sql`, `)}) and exists (
+      select 1 from (select collection_id as id, remittance_method as method from collections union all select sale_id, payment_method from sales) e
+      where e.id in (select jsonb_array_elements_text(v.entry_ids)) and coalesce(trim(e.method), '') <> ''
+        and lower(trim(e.method)) not in (select lower(trim(method_name)) from remittance_methods where is_cash))`);
+  return new Set(((Array.isArray(result) ? result : (result as { rows?: unknown[] }).rows ?? []) as Array<{ id: string }>).map((row) => row.id));
+}
+
+/**
  * The clerk's turnover lines for a report: the differences of the batches they encoded in the period (by the Manila
  * day encoded), and the cash that settled one in the period (by the day settled). `branch` "" = every branch.
+ * A difference on a bank or e-wallet batch is not cash (nonCashVarianceIds): it is in nonCashShortOver, not shortOver.
  */
 export async function clerkTurnover(employeeId: string, from: string, to: string, branch = "") {
   const t = schema.turnover_variances;
@@ -157,9 +172,11 @@ export async function clerkTurnover(employeeId: string, from: string, to: string
   const all = rows.map(toVariance).filter((item) => sameBranch(item.branch));
   const encoded = all.filter((item) => { const day = manilaDayOf(item.encodedAt); return day >= from && day <= to; });
   const settled = all.filter((item) => item.settledCash && item.settledOn >= from && item.settledOn <= to);
+  const nonCash = await nonCashVarianceIds(getDb(), encoded.map((item) => item.id));
   return {
-    encoded, settled,
-    shortOver: encoded.reduce((total, item) => total + toCents(item.cashEffect), 0) / 100,
+    encoded: encoded.map((item) => ({ ...item, nonCash: nonCash.has(item.id) })), settled,
+    shortOver: encoded.filter((item) => !nonCash.has(item.id)).reduce((total, item) => total + toCents(item.cashEffect), 0) / 100,
+    nonCashShortOver: encoded.filter((item) => nonCash.has(item.id)).reduce((total, item) => total + toCents(item.cashEffect), 0) / 100,
     settledCash: settled.reduce((total, item) => total + toCents(item.settledCash), 0) / 100,
     open: encoded.filter((item) => item.status === "Open"),
   };
@@ -181,7 +198,9 @@ export async function absorbPendingCash(tx: Queryable, input: { pendingId: strin
     sql`lower(trim(coalesce(${t.branch}, ''))) = ${input.branch.trim().toLowerCase()}`, sql`${t.date_remitted} = ${input.day}::date`, sql`${t.difference} > 0`)).orderBy(t.row_seq).for("update");
   let left = toCents(input.amount);
   const actor = getEncoder();
-  for (const row of overs) {
+  // Only a cash over: one on a bank or e-wallet batch is money in the bank, so pending cash cannot be it.
+  const nonCash = await nonCashVarianceIds(tx, overs.map((row) => row.variance_id));
+  for (const row of overs.filter((item) => !nonCash.has(item.variance_id))) {
     if (left <= 0) break;
     const take = Math.min(left, toCents(Number(row.difference)));
     left -= take;
@@ -198,6 +217,16 @@ export async function absorbPendingCash(tx: Queryable, input: { pendingId: strin
       where remittance_id = ${row.remittance_id} and status in ('Pending Approval', 'Discrepancy')`);
   }
   return (toCents(input.amount) - left) / 100;
+}
+
+/** The clerk's open overs of a MAS, branch and day remitted on a bank or e-wallet batch: money in the bank, not pending cash. */
+export async function openNonCashOver(tx: Queryable, input: { clerkEmployeeId: string; masEmployeeId: string; branch: string; day: string }) {
+  const t = schema.turnover_variances;
+  if (!input.masEmployeeId) return 0;
+  const overs = await tx.select({ id: t.variance_id, difference: t.difference }).from(t).where(and(eq(t.status, "Open"), eq(t.encoded_by_employee_id, input.clerkEmployeeId), eq(t.accountable_employee_id, input.masEmployeeId),
+    sql`lower(trim(coalesce(${t.branch}, ''))) = ${input.branch.trim().toLowerCase()}`, sql`${t.date_remitted} = ${input.day}::date`, sql`${t.difference} > 0`));
+  const nonCash = await nonCashVarianceIds(tx, overs.map((row) => row.id));
+  return overs.filter((row) => nonCash.has(row.id)).reduce((total, row) => total + toCents(Number(row.difference)), 0) / 100;
 }
 
 /** The short or over, or the handover, a pending line was taken off (absorbPendingCash, lib/mas-handover.ts settleHandover), or null. */

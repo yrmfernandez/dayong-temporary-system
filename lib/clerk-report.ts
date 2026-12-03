@@ -289,7 +289,9 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
   // GCash / bank lines of a cash handover (Mark remitted): received with the batches, not cash; out of the cash receipts.
   const handoverNonCash = round(deposits.filter((item) => item.handoverClearingId).reduce((total, item) => total + item.amount, 0));
   const nonCashEntriesNet = netOf(nonCashEntries);
-  const nonCashNet = round(nonCashEntriesNet + fidelityNonCash + penaltyNonCash + handoverNonCash);
+  // A short or over on a bank or e-wallet batch is money in the bank (owner, December 3, 2026), with the bank receipts.
+  const turnoverNonCash = round(turnover.nonCashShortOver ?? 0);
+  const nonCashNet = round(nonCashEntriesNet + fidelityNonCash + penaltyNonCash + handoverNonCash + turnoverNonCash);
   const fidelity = round(partTotal("fidelity", true) + fidelityLater);
   // Penalties paid in cash are cash the clerk receives with the batch, so they count in.
   const penalty = partTotal("penalty", true);
@@ -356,7 +358,7 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
       /** From CARRY_START: Cash Beg is the cash held at the start (carried from these confirmed counts); openingMissing: no count confirmed yet. */
       carries, carriedFrom: carried?.counts.map((count) => ({ id: count.id, branch: count.branch, date: count.date, amount: count.amount })) ?? [], openingMissing: carries && !carried?.counts.length,
       /** Bank and e-wallet payments (not cash), and Cash Flow records marked non-cash: shown, not counted. */
-      nonCashNet, nonCashRecorded, fidelityNonCash, penaltyNonCash, handoverNonCash,
+      nonCashNet, nonCashRecorded, fidelityNonCash, penaltyNonCash, handoverNonCash, turnoverNonCash,
       /**
        * Every inflow of the period, cash and bank / e-wallet together (owner, December 2, 2026: "any inflow should be added
        * to total net"): the total cash receipts (sales and collections net, Fidelity, penalty, short / over, whole amount

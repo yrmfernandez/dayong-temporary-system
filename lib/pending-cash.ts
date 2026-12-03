@@ -118,12 +118,15 @@ export async function addPendingCash(input: Record<string, unknown>, clerk: { em
   if (receivedOn > today) throw new Error("The day received cannot be after today.");
   const id = createReadableId("PND");
   // The MAS's over of that day already counted this money (owner, December 3, 2026): it is taken off the over, so it counts once.
-  const { absorbPendingCash } = await import("@/lib/turnover-variance");
-  const absorbed = await inTransaction(async (tx) => {
+  const { absorbPendingCash, openNonCashOver } = await import("@/lib/turnover-variance");
+  const where = { clerkEmployeeId: clerk.employeeId, masEmployeeId: text(fields.mas_employee_id), branch: clerk.branch, day: receivedOn };
+  const { absorbed, bankOver } = await inTransaction(async (tx) => {
     await currentDb().insert(lines).values({ pending_id: id, employee_id: clerk.employeeId, employee_name: clerk.name, branch: clerk.branch, received_on: receivedOn, status: "Open", ...fields, ...encodedBy() });
-    return absorbPendingCash(tx, { pendingId: id, clerkEmployeeId: clerk.employeeId, masEmployeeId: text(fields.mas_employee_id), branch: clerk.branch, day: receivedOn, amount: fields.amount });
+    const taken = await absorbPendingCash(tx, { pendingId: id, ...where, amount: fields.amount });
+    // A bank or e-wallet over that day is not this cash (owner, December 3, 2026): said in the message, not taken off.
+    return { absorbed: taken, bankOver: await openNonCashOver(tx, where) };
   });
-  return { id, absorbed };
+  return { id, absorbed, bankOver };
 }
 
 /** Refuses to void or change a line already taken off a short or over (absorbPendingCash), which would count it twice again. */

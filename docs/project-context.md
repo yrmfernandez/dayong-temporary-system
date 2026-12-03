@@ -34,6 +34,14 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### An over paid by bank is not cash; pending cash is not taken off it (2026-12-03)
+
+- **Asked:** "in jenny report, there is over, she put it in the pending to be encoding but it becomes cash even it is not cash".
+- **Found:** CABALLERO, JENNY's ALCARIA, EMERITA handover CLR-20261203065742-WJY9 was 1,686 all by bank transfer for 1,466. Every short or over counted as cash, whatever the batch's method; her pending cash PND-20261203073908-LNCB then took the 220 off the over (TOV-20261203071259-FCK5) and counted it as cash on hand she does not hold. Only case on production.
+- **Done:** [turnover-variance.ts](../lib/turnover-variance.ts) `nonCashVarianceIds` (entries' method not a cash method): `clerkTurnover` puts such a difference in `nonCashShortOver`, not `shortOver`; [clerk-report.ts](../lib/clerk-report.ts) adds it to the bank or e-wallet receipts (`turnoverNonCash`), and the carried cash follows. `absorbPendingCash` takes pending cash off cash overs only; `settleHandover` leaves pending cash out of a cash handover's over only. Adding pending cash for a MAS with a bank over that day says so in the message (`openNonCashOver`). Test added and updated. [fix-pending-bank-over-20261203.mts](../scripts/fix-pending-bank-over-20261203.mts) voids PND-20261203073908-LNCB and gives TOV-20261203071259-FCK5 its 220 back (dry run checked: Dec 3 ends 0). No migration.
+- **In progress:** none.
+- **To do:** the owner runs the script with --apply; commit and push.
+
 ### Bank-only handovers and batches off a handover recorded in Bank Deposits (2026-12-03)
 
 - **Asked:** "check report, why some bank transfer remittance method is not recorded in bank deposits and cash remitted to finance section".

@@ -3691,7 +3691,7 @@ test('an Entry Clerk report counts only what that clerk encoded, grouped like th
   assert.equal(report.summaryLabel, '3RD WEEKLY REPORT');
   assert.deepEqual(report.collection.rows.map((row) => [row.label, row.accounts, row.gross, row.incentives, row.net, row.fidelity, row.penalty]), [['Jun 15, 2026', 1, 350, 50, 300, 20, 0], ['Jun 16, 2026', 1, 700, 100, 600, 0, 50]], 'by date; the other clerk\'s COL-3 is not counted');
   assert.deepEqual([report.newSales.total.accounts, report.newSales.total.gross, report.newSales.total.incentives], [1, 500, 50]);
-  assert.deepEqual(report.cash, { cashBeg: 0, cashBegEdit: null, salesNet: 450, collectionNet: 900, fidelity: 20, penalty: 50, turnoverShortOver: 0, turnoverSettled: 0, wholeAmountAdded: 0, pendingCash: 0, pendingTyped: 0, pendingReceived: 0, pendingEncoded: 0, pendingClosed: 0, pendingStill: 0, totalCashIn: 1420, carries: false, carriedFrom: [], openingMissing: false, nonCashNet: 0, nonCashRecorded: 0, fidelityNonCash: 0, penaltyNonCash: 0, handoverNonCash: 0, totalNet: 1420, expenses: 100, forwardedToBank: 0, turnedOverToFinance: 0, totalCashOut: 100, remainingCashOnHand: 1320, totals: 1420 }, 'the penalty is cash in');
+  assert.deepEqual(report.cash, { cashBeg: 0, cashBegEdit: null, salesNet: 450, collectionNet: 900, fidelity: 20, penalty: 50, turnoverShortOver: 0, turnoverSettled: 0, wholeAmountAdded: 0, pendingCash: 0, pendingTyped: 0, pendingReceived: 0, pendingEncoded: 0, pendingClosed: 0, pendingStill: 0, totalCashIn: 1420, carries: false, carriedFrom: [], openingMissing: false, nonCashNet: 0, nonCashRecorded: 0, fidelityNonCash: 0, penaltyNonCash: 0, handoverNonCash: 0, turnoverNonCash: 0, totalNet: 1420, expenses: 100, forwardedToBank: 0, turnedOverToFinance: 0, totalCashOut: 100, remainingCashOnHand: 1320, totals: 1420 }, 'the penalty is cash in');
   assert.deepEqual(report.masSummary.rows.map((row) => [row.name, row.sales.accounts, row.collections.accounts, row.collections.gross]), [['Maria', 1, 2, 1050]]);
   // Cash Beg is typed case by case (owner, October 13, 2026): the next week does not carry what was left.
   const next = await buildClerkReport('weekly', '2026-06-24', { employeeId: 'DPE-7', name: 'Clerk' });
@@ -3867,6 +3867,15 @@ test('money in a handover for entries still to be encoded counts once: pending c
   const records = await query("select amount::float8 as amount, non_cash, handover_clearing_id, transfer_type, mas, remarks from bank_deposits where remarks like '%CBT-10%'");
   assert.deepEqual(records.map((item) => [item.amount, item.non_cash, item.handover_clearing_id, item.transfer_type, item.mas]), [[700, true, null, 'Bank Transfer', 'Ana']]);
   assert.match(records[0].remarks, /^Ref 777 · Collections CBT-10/);
+
+  // An over on a bank batch is money in the bank: not cash, and pending cash is not taken off it (December 3, 2026).
+  await seed('collections', [{ collection_id: 'COL-11', collection_batch_id: 'CBT-11', enrollment_id: 'ENR-10', member_id: 'MEM-10', member_number: 'PH-10', program_id: 'DP-1', status: 'Posted', remittance_amount: 1466, amount_collected: 1466, remittance_method: 'Bank Transfer' }]);
+  await seed('turnover_variances', [{ variance_id: 'TOV-B', kind: 'Collections', entry_ids: ['COL-11'], branch: 'AGDAO', mas: 'Ana', accountable_employee_id: 'MAS-3', date_remitted: '2026-12-04', control_total: 1686, system_total: 1466, difference: 220, status: 'Open', note: 'Handover CLR-4: over', encoded_by_employee_id: 'DPE-7', encoded_by_name: 'Clerk', encoded_at: '2026-12-04T03:00:00.000Z' }]);
+  const day4 = await h.load('lib/turnover-variance.ts').clerkTurnover('DPE-7', '2026-12-04', '2026-12-04');
+  assert.deepEqual([day4.shortOver, day4.nonCashShortOver, day4.encoded[0].nonCash], [0, 220, true]);
+  const bankDay = await sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-3', masName: 'Ana', amount: 220, kind: 'Collections', date: '2026-12-04' }, clerk, '2026-12-04'));
+  assert.deepEqual([bankDay.absorbed, bankDay.bankOver], [0, 220]);
+  assert.equal((await query("select difference::float8 as d from turnover_variances where variance_id = 'TOV-B'"))[0].d, 220, 'the bank over stays');
 });
 
 test('pending cash per MAS: in the cash on hand until encoded, in parts or with new cash; the count holds it; closed rest leaves (owner, December 2, 2026)', async () => {
