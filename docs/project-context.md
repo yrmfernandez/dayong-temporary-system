@@ -34,6 +34,18 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Money in a handover for entries still to be encoded counts once (2026-12-03)
+
+- **Asked:** "when the MAS remitted an amount, but some of it is to be encoded, but if the clerk add in the to be encoded it will be doubled".
+- **Found:** the extra in a Mark remitted handover is recorded as an over when its last batch is saved, and the report counts the over as cash received; recording the same money as pending cash counted it again. None on production yet.
+- **Done:**
+  - Pending cash recorded after the over: [pending-cash.ts](../lib/pending-cash.ts) `addPendingCash` calls [turnover-variance.ts](../lib/turnover-variance.ts) `absorbPendingCash` in the same transaction: the clerk's open overs of that MAS, branch and day remitted go down by the pending amount (turnover amount and the slip's cash received by the same, the slip back to Pending Approval when it matches), settled as **Pending cash recorded** (no cash) when nothing is left. The message says how much was taken off.
+  - Pending cash recorded before: [mas-handover.ts](../lib/mas-handover.ts) `settleHandover` leaves the MAS's open pending lines of that day (nothing encoded or closed) out of the over.
+  - Either way the pending line is named on the over (and on the handover), and voiding or editing it is refused (`pendingInVariance`), so it cannot count twice again. The Mark remitted window says, under an over, to record the part for entries still to be encoded as pending cash.
+  - Test added. No migration.
+- **In progress:** none.
+- **To do:** commit and push; try it in a browser.
+
 ### Save months to batch on Collections review (2026-12-03)
 
 - **Asked:** "in collections review, allow clerk to edit the months paid and save, so that when they mark remitted it is already correct".

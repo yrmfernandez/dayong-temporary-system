@@ -231,7 +231,8 @@ export const POST = withEncoder(async (request: Request) => {
           const dayProblem = depositDayProblem(body);
           if (dayProblem) throw new Error(dayProblem.replace(/deposit/gi, "pending cash"));
           const saved = await addPendingCash(input, clerk);
-          return Response.json({ success: true, message: `Pending cash ${saved.id} recorded for ${mas.name}. It is in your cash on hand until encoded.${await alreadyEncodedHint(saved.id)}` });
+          const taken = saved.absorbed > 0 ? ` ₱${saved.absorbed.toLocaleString("en-PH", { minimumFractionDigits: 2 })} of it was counted as an over of ${mas.name}'s handover that day, so the over went down by the same: it counts once.` : "";
+          return Response.json({ success: true, message: `Pending cash ${saved.id} recorded for ${mas.name}. It is in your cash on hand until encoded.${taken}${await alreadyEncodedHint(saved.id)}` });
         }
         await editPendingCash(text(body.id), input, { employeeId: user.employeeId, isAdmin: await canManageUsers() });
         return Response.json({ success: true, message: "Pending cash updated." });

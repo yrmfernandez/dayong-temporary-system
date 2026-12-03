@@ -136,6 +136,7 @@ function MarkRemittedWindow({ target, onClose, onDone }: { target: HandoverTarge
                 <div className="flex justify-between gap-2 border-t pt-1 font-semibold"><span>Total received</span><span className="tabular-nums">{peso(received)}</span></div>
                 <div className="flex justify-between gap-2"><span>Expected</span><span className="tabular-nums">{peso(expected)}</span></div>
                 <p className={`font-semibold ${!difference ? "text-emerald-700" : difference < 0 ? "text-red-700" : "text-amber-700"}`}>{!difference ? "Matches the expected amount" : `${difference < 0 ? "Short" : "Over"} by ${peso(Math.abs(difference))}`}</p>
+                {difference > 0 && <p className="text-xs text-muted-foreground">Part of it for entries still to be encoded? Record that part as pending cash for {target.mas} in your report (Notes tab, Pending cash), today: it is taken off this over, so it counts once.</p>}
                 {difference !== 0 && <Input aria-label="Note for the short or over" maxLength={HANDOVER_NOTE_MAX} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Note for the short or over (required), e.g. MAS to pay Monday" />}
                 <p className="text-xs text-muted-foreground">The short or over is recorded when the last batch is saved, from the entries as saved; until then this is an estimate.</p>
               </section>

@@ -43,7 +43,7 @@ export type TurnoverVariance = {
 };
 
 /** Settled with no cash short or over at all: the entries, or the remittance's cash received, were corrected to match. */
-const NO_CASH_SETTLEMENTS = ["Entries corrected", "Remittance corrected"];
+const NO_CASH_SETTLEMENTS = ["Entries corrected", "Remittance corrected", "Pending cash recorded"];
 
 const toVariance = (row: typeof schema.turnover_variances.$inferSelect): TurnoverVariance => ({
   id: row.variance_id, kind: row.kind, entryIds: row.entry_ids ?? [], branch: text(row.branch), mas: text(row.mas), dateRemitted: text(row.date_remitted),
@@ -139,7 +139,7 @@ export async function decideVariance(tx: Queryable, remittanceId: string, decisi
 export async function reopenVariance(tx: Queryable, remittanceId: string) {
   const t = schema.turnover_variances;
   await tx.update(t).set({ status: "Open", resolution: null, resolved_by_name: null, resolved_at: null, settlement: null, settled_cash: null, settled_on: null })
-    .where(and(eq(t.remittance_id, remittanceId), eq(t.status, "Resolved"), sql`coalesce(${t.settlement}, '') not in ('Entries corrected', 'Remittance corrected')`));
+    .where(and(eq(t.remittance_id, remittanceId), eq(t.status, "Resolved"), sql`coalesce(${t.settlement}, '') not in ('Entries corrected', 'Remittance corrected', 'Pending cash recorded')`));
 }
 
 const manilaDayOf = (value: string) => value ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date(value)) : "";
@@ -163,6 +163,51 @@ export async function clerkTurnover(employeeId: string, from: string, to: string
     settledCash: settled.reduce((total, item) => total + toCents(item.settledCash), 0) / 100,
     open: encoded.filter((item) => item.status === "Open"),
   };
+}
+
+/**
+ * Pending cash recorded for a MAS (lib/pending-cash.ts addPendingCash; owner, December 3, 2026: "when the MAS remitted an
+ * amount, but some of it is to be encoded, but if the clerk add in the to be encoded it will be doubled"): the money for
+ * entries still to be encoded was already counted as an over of the MAS's handover or batch that day, so it counted
+ * twice, once as the over and once as pending cash. The clerk's open overs of that MAS, branch and day remitted (oldest
+ * first) go down by the pending amount: the turnover amount and the slip's cash received by the same, the difference
+ * worked out again, settled as "Pending cash recorded" when nothing is left. The note names the pending line, so it can
+ * no longer be voided or edited without correcting the over (pendingInVariance). Returns how much was taken off.
+ */
+export async function absorbPendingCash(tx: Queryable, input: { pendingId: string; clerkEmployeeId: string; masEmployeeId: string; branch: string; day: string; amount: number }) {
+  const t = schema.turnover_variances;
+  if (!input.masEmployeeId || !(input.amount > 0)) return 0;
+  const overs = await tx.select().from(t).where(and(eq(t.status, "Open"), eq(t.encoded_by_employee_id, input.clerkEmployeeId), eq(t.accountable_employee_id, input.masEmployeeId),
+    sql`lower(trim(coalesce(${t.branch}, ''))) = ${input.branch.trim().toLowerCase()}`, sql`${t.date_remitted} = ${input.day}::date`, sql`${t.difference} > 0`)).orderBy(t.row_seq).for("update");
+  let left = toCents(input.amount);
+  const actor = getEncoder();
+  for (const row of overs) {
+    if (left <= 0) break;
+    const take = Math.min(left, toCents(Number(row.difference)));
+    left -= take;
+    const difference = (toCents(Number(row.difference)) - take) / 100, controlTotal = (toCents(Number(row.control_total)) - take) / 100;
+    const note = `Pending cash ${input.pendingId} recorded: −₱${(take / 100).toFixed(2)} (to be encoded, not an over)`;
+    await tx.update(t).set({
+      control_total: controlTotal, difference, note: [text(row.note), note].filter(Boolean).join(" | ").slice(0, 2000),
+      ...(difference === 0 ? { status: "Resolved", resolution: note.slice(0, 500), resolved_by_name: actor.name, resolved_at: actor.encodedAt, settlement: "Pending cash recorded", settled_cash: 0, settled_on: manilaNow().date } : {}),
+    }).where(eq(t.variance_id, row.variance_id));
+    // The batch's slip: its cash received loses the same (it is not money for those entries).
+    if (row.remittance_id) await tx.execute(sql`update remittances set total_remittance = round((coalesce(total_remittance, 0) - ${take / 100})::numeric, 2),
+        difference = round((coalesce(total_remittance, 0) - ${take / 100} - coalesce(gross_collection, 0))::numeric, 2),
+        status = case when status = 'Discrepancy' and round((coalesce(total_remittance, 0) - ${take / 100} - coalesce(gross_collection, 0))::numeric, 2) = 0 then 'Pending Approval' else status end
+      where remittance_id = ${row.remittance_id} and status in ('Pending Approval', 'Discrepancy')`);
+  }
+  return (toCents(input.amount) - left) / 100;
+}
+
+/** The short or over, or the handover, a pending line was taken off (absorbPendingCash, lib/mas-handover.ts settleHandover), or null. */
+export async function pendingInVariance(tx: Queryable, pendingId: string) {
+  const t = schema.turnover_variances, c = schema.clearings;
+  const like = `%Pending cash ${pendingId} %`;
+  const [row] = await tx.select({ id: t.variance_id }).from(t).where(sql`${t.note} like ${like}`).limit(1);
+  if (row) return row.id;
+  const [handover] = await tx.select({ id: c.clearing_id }).from(c).where(sql`${c.handover_note} like ${like}`).limit(1);
+  return handover?.id ?? null;
 }
 
 /**

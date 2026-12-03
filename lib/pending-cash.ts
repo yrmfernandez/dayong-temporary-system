@@ -117,8 +117,20 @@ export async function addPendingCash(input: Record<string, unknown>, clerk: { em
   if (!validDate(receivedOn) || receivedOn < CARRY_START) throw new Error(`Pending cash per MAS is recorded from ${CARRY_START}.`);
   if (receivedOn > today) throw new Error("The day received cannot be after today.");
   const id = createReadableId("PND");
-  await currentDb().insert(lines).values({ pending_id: id, employee_id: clerk.employeeId, employee_name: clerk.name, branch: clerk.branch, received_on: receivedOn, status: "Open", ...fields, ...encodedBy() });
-  return { id };
+  // The MAS's over of that day already counted this money (owner, December 3, 2026): it is taken off the over, so it counts once.
+  const { absorbPendingCash } = await import("@/lib/turnover-variance");
+  const absorbed = await inTransaction(async (tx) => {
+    await currentDb().insert(lines).values({ pending_id: id, employee_id: clerk.employeeId, employee_name: clerk.name, branch: clerk.branch, received_on: receivedOn, status: "Open", ...fields, ...encodedBy() });
+    return absorbPendingCash(tx, { pendingId: id, clerkEmployeeId: clerk.employeeId, masEmployeeId: text(fields.mas_employee_id), branch: clerk.branch, day: receivedOn, amount: fields.amount });
+  });
+  return { id, absorbed };
+}
+
+/** Refuses to void or change a line already taken off a short or over (absorbPendingCash), which would count it twice again. */
+async function assertNotInVariance(id: string) {
+  const { pendingInVariance } = await import("@/lib/turnover-variance");
+  const variance = await pendingInVariance(currentDb(), id);
+  if (variance) throw new Error(`This pending cash was taken off the over ${variance} (the money was in the MAS's handover). It can no longer be voided or changed here: encode it, or ask an Administrator to correct the over.`);
 }
 
 async function lockLine(id: string) {
@@ -137,6 +149,7 @@ export async function editPendingCash(id: string, input: Record<string, unknown>
     const row = await lockLine(id);
     if (!owns(row, by)) throw new Error("You can edit only pending cash you recorded.");
     if ((await usesOf(row.pending_id)).length || row.closed_on) throw new Error("Part of this pending cash is already encoded or closed: it can no longer be edited. Close the rest instead.");
+    await assertNotInVariance(row.pending_id);
     await currentDb().update(lines).set(fields).where(eq(lines.pending_id, row.pending_id));
   });
 }
@@ -149,6 +162,7 @@ export async function voidPendingCash(id: string, reason: string, by: { employee
     const row = await lockLine(id);
     if (!owns(row, by)) throw new Error("You can void only pending cash you recorded.");
     if ((await usesOf(row.pending_id)).length || row.closed_on) throw new Error("Part of this pending cash is already encoded or closed: it cannot be voided. Close the rest instead.");
+    await assertNotInVariance(row.pending_id);
     await currentDb().update(lines).set({ status: "Voided", void_reason: text(reason).slice(0, 300) }).where(eq(lines.pending_id, row.pending_id));
   });
 }

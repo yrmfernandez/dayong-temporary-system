@@ -212,13 +212,37 @@ export async function settleHandover(input: { clearingId: string; kind: "New Sal
     select 'S' as kind, coalesce(remittance_amount, 0) + coalesce(fidelity_amount, 0) + coalesce(penalty_amount, 0) as due from sales where clearing_id = ${row.clearing_id}
     union all select 'C', coalesce(remittance_amount, 0) + coalesce(fidelity_amount, 0) + coalesce(penalty_amount, 0) from collections where clearing_id = ${row.clearing_id} and lower(coalesce(status, '')) = 'posted') saved`));
   const expected = toCents(Number(totals?.expected) || 0) / 100;
-  const difference = (toCents(handoverReceived(lines)) - toCents(expected)) / 100;
+  let difference = (toCents(handoverReceived(lines)) - toCents(expected)) / 100;
+  // Pending cash of the MAS that day, recorded before this (owner, December 3, 2026): money in the handover for entries
+  // still to be encoded is not an over, or it counts twice (once as the over, once as pending cash). Open lines only,
+  // nothing of them encoded or closed, not already taken off another short or over (lib/turnover-variance.ts).
+  const pendingNotes: string[] = [];
+  if (difference > 0) {
+    const { pendingInVariance } = await import("@/lib/turnover-variance");
+    const open = rowsOf<{ id: string; amount: number }>(await currentDb().execute(sql`select p.pending_id as id, p.amount::float8 as amount from pending_cash p
+      where p.employee_id = ${getEncoder().employeeId} and p.mas_employee_id = ${input.accountableEmployeeId} and lower(trim(p.branch)) = ${input.branch.trim().toLowerCase()}
+        and p.received_on = ${text(row.cleared_date)}::date and p.status <> 'Voided' and p.closed_on is null
+        and not exists (select 1 from pending_cash_uses u where u.pending_id = p.pending_id) order by p.row_seq`));
+    for (const line of open) {
+      if (difference <= 0) break;
+      if (await pendingInVariance(currentDb(), line.id)) continue;
+      const take = Math.min(toCents(line.amount), toCents(difference));
+      difference = (toCents(difference) - take) / 100;
+      pendingNotes.push(`Pending cash ${line.id} recorded: −₱${(take / 100).toFixed(2)} (to be encoded, not an over)`);
+    }
+  }
   const kinds = [Number(totals?.sales) ? "New Sales" : "", Number(totals?.collections) ? "Collections" : ""].filter(Boolean).join(" + ") || input.kind;
   const variance = await recordTurnoverVariance({
     kind: input.kind, entryIds: input.entryIds, branch: input.branch, mas: input.mas, accountableEmployeeId: input.accountableEmployeeId, dateRemitted: input.dateRemitted,
     controlTotal: (toCents(input.batchTotal) + toCents(difference)) / 100, systemTotal: input.batchTotal,
     note: handoverVarianceNote(row.clearing_id, lines, expected, kinds, text(row.handover_note)),
   });
+  // The pending lines left out are named on the over and on the handover, kept whole (not cut with the clerk's note).
+  if (pendingNotes.length) {
+    const named = pendingNotes.join(" | ");
+    if (variance) await currentDb().execute(sql`update turnover_variances set note = left(concat_ws(' | ', note, ${named}::text), 2000) where variance_id = ${variance.id}`);
+    await currentDb().execute(sql`update clearings set handover_note = concat_ws(' | ', nullif(handover_note, ''), ${named}::text) where clearing_id = ${row.clearing_id}`);
+  }
   if (handoverBatchMethod(lines).cash) {
     const clerk = getEncoder();
     for (const line of lines.filter((item) => !item.cash)) {

@@ -3813,6 +3813,51 @@ test('from December 1, 2026 the cash is carried from a confirmed cash count: dai
   await assert.rejects(() => runAsSystem(() => h.load('lib/clerk-cash.ts').addDeposit({ date: '2026-11-30', amount: 10, bankAccount: 'GCash', transferType: 'GCash', remarks: 'Ref 1111111', nonCash: true }, { employeeId: 'DPE-7', name: 'Clerk', branch: 'AGDAO' })), /before 2026-12-01/);
 });
 
+test('money in a handover for entries still to be encoded counts once: pending cash takes it off the over, before or after the handover closes (December 3, 2026)', async () => {
+  const h = harness();
+  await h.sync();
+  const pendingCash = h.load('lib/pending-cash.ts');
+  const { runAsSystem } = h.load('lib/encoder-context.ts');
+  const sys = (work) => runAsSystem(work);
+  const clerk = { employeeId: 'DPE-7', name: 'Clerk', branch: 'AGDAO' };
+  const by = { employeeId: 'DPE-7', isAdmin: false };
+  // After: the handover closed with an over of 500 on its batch's slip (cash received 1,500 for 1,000).
+  await seed('remittances', [{ remittance_id: 'REM-1', remittance_type: 'Collections', status: 'Discrepancy', gross_collection: 1000, total_remittance: 1500, difference: 500, branch: 'AGDAO', mas: 'Maria', date_remitted: '2026-12-02' }]);
+  await seed('turnover_variances', [{ variance_id: 'TOV-1', kind: 'Collections', entry_ids: ['COL-1'], branch: 'AGDAO', mas: 'Maria', accountable_employee_id: 'MAS-1', date_remitted: '2026-12-02', control_total: 1500, system_total: 1000, difference: 500, status: 'Open', remittance_id: 'REM-1', note: 'Handover CLR-1: over', encoded_by_employee_id: 'DPE-7', encoded_by_name: 'Clerk', encoded_at: '2026-12-02T03:00:00.000Z' }]);
+  const variance = async () => (await query("select control_total::float8 as control, difference::float8 as difference, status, settlement from turnover_variances where variance_id = 'TOV-1'"))[0];
+  const slip = async () => (await query("select total_remittance::float8 as actual, difference::float8 as difference, status from remittances where remittance_id = 'REM-1'"))[0];
+  const add = (amount, mas = 'MAS-1') => sys(() => pendingCash.addPendingCash({ masEmployeeId: mas, masName: 'Maria', amount, kind: 'Collections', date: '2026-12-02' }, clerk, '2026-12-03'));
+  assert.equal((await add(100, 'MAS-2')).absorbed, 0, 'another MAS keeps its over');
+  const first = await add(300);
+  assert.equal(first.absorbed, 300);
+  assert.deepEqual(await variance(), { control: 1200, difference: 200, status: 'Open', settlement: null });
+  assert.deepEqual(await slip(), { actual: 1200, difference: 200, status: 'Discrepancy' });
+  const second = await add(400);
+  assert.equal(second.absorbed, 200, 'only what is left of the over');
+  assert.deepEqual(await variance(), { control: 1000, difference: 0, status: 'Resolved', settlement: 'Pending cash recorded' });
+  assert.deepEqual(await slip(), { actual: 1000, difference: 0, status: 'Pending Approval' });
+  const turnover = await h.load('lib/turnover-variance.ts').clerkTurnover('DPE-7', '2026-12-02', '2026-12-02');
+  assert.equal(turnover.shortOver, 0, 'the over no longer counts as cash: the pending cash does');
+  await assert.rejects(() => sys(() => pendingCash.voidPendingCash(first.id, 'by mistake', by)), /taken off the over TOV-1/);
+  await assert.rejects(() => sys(() => pendingCash.editPendingCash(second.id, { masEmployeeId: 'MAS-1', masName: 'Maria', amount: 50 }, by)), /taken off the over TOV-1/);
+
+  // Before: pending cash recorded while the handover is open is left out of its over when the last batch closes it.
+  await seed('employees', [{ employee_id: 'MAS-3', full_name: 'Ana' }]);
+  await seedAccount({ enrollment: 'ENR-9', member: 'MEM-9', memberNumber: 'PH-9', branch: 'AGDAO', mas: 'Ana' });
+  await query("insert into clearings (clearing_id, branch, employee_id, employee_name, cleared_at, cleared_date, amount, status, covers, handover_lines) values ('CLR-2', 'AGDAO', 'MAS-3', 'Ana', '2026-12-03T02:00:00.000Z', '2026-12-03', 900, 'Open', 'Collections', $1)", [JSON.stringify([{ method: 'Cash', cash: true, amount: 900, reference: '' }])]);
+  const early = await sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-3', masName: 'Ana', amount: 250, kind: 'Collections', date: '2026-12-03' }, clerk, '2026-12-03'));
+  assert.equal(early.absorbed, 0, 'no over recorded yet');
+  // The batch saved under it needs 600: received 900, 250 to be encoded, so the over is 50.
+  await seed('collections', [{ collection_id: 'COL-9', collection_batch_id: 'CBT-9', enrollment_id: 'ENR-9', member_id: 'MEM-9', member_number: 'PH-9', program_id: 'DP-1', status: 'Posted', clearing_id: 'CLR-2', remittance_amount: 600, amount_collected: 600 }]);
+  // Closed inside the clerk's own batch save, as the clerk.
+  const asClerk = harness({ userId: 'USR-7', employeeId: 'DPE-7', name: 'Clerk', roleNames: ['Entry Clerk'], permissions: {} });
+  const settled = await (await asClerk.load('lib/encoder-context.ts').withEncoder(async () => Response.json(await asClerk.load('lib/db.ts').inTransaction(() => asClerk.load('lib/mas-handover.ts').settleHandover({ clearingId: 'CLR-2', kind: 'Collections', entryIds: ['COL-9'], batchTotal: 600, branch: 'AGDAO', mas: 'Ana', accountableEmployeeId: 'MAS-3', dateRemitted: '2026-12-03' }))))(request({}))).json();
+  assert.equal(settled.variance.difference, 50);
+  const [recorded] = await query("select difference::float8 as difference, note from turnover_variances where variance_id = $1", [settled.variance.id]);
+  assert.match(recorded.note, new RegExp(`Pending cash ${early.id} recorded: −₱250\\.00`));
+  await assert.rejects(() => sys(() => pendingCash.voidPendingCash(early.id, 'by mistake', by)), /taken off the over/);
+});
+
 test('pending cash per MAS: in the cash on hand until encoded, in parts or with new cash; the count holds it; closed rest leaves (owner, December 2, 2026)', async () => {
   const h = harness();
   const row = (id, day, amount, remittance) => { const item = Array(41).fill(''); Object.assign(item, { 0: id, 5: 'DP-1', 6: 'AGDAO', 7: 'Maria', 9: day, 10: amount, 19: 'Posted', 20: `${day}T02:00:00.000Z`, 22: 'DPE-7', 24: `${day}T02:00:00.000Z`, 26: remittance, 28: 'Outstanding', 31: 'Maria', 33: 'Cash' }); return item; };
