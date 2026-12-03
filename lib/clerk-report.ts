@@ -338,8 +338,14 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
       carries, carriedFrom: carried?.counts.map((count) => ({ id: count.id, branch: count.branch, date: count.date, amount: count.amount })) ?? [], openingMissing: carries && !carried,
       /** Bank and e-wallet payments (not cash), and Cash Flow records marked non-cash: shown, not counted. */
       nonCashNet, nonCashRecorded, fidelityNonCash, penaltyNonCash, handoverNonCash,
-      /** Sales and Collection net, cash and bank / e-wallet together (owner, December 2, 2026): what the entries brought in; shown, not counted in cash. */
-      totalNet: round(salesCashNet + collectionCashNet + nonCashEntriesNet),
+      /**
+       * Every inflow of the period, cash and bank / e-wallet together (owner, December 2, 2026: "any inflow should be added
+       * to total net"): the total cash receipts (sales and collections net, Fidelity, penalty, short / over, whole amount
+       * added, cash received not yet recorded less pending cash encoded or closed) plus the bank / e-wallet receipts. The
+       * GCash / bank in cash handovers is taken off the cash and is in the bank / e-wallet, so it counts once. Shown, not
+       * counted in cash.
+       */
+      totalNet: round(totalCashIn - cashBeg + nonCashNet),
       expenses: expenseTotal, forwardedToBank, turnedOverToFinance, totalCashOut, remainingCashOnHand: round(totalCashIn - totalCashOut), totals: totalCashIn,
     },
     notes,

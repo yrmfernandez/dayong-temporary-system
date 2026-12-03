@@ -3691,7 +3691,7 @@ test('an Entry Clerk report counts only what that clerk encoded, grouped like th
   assert.equal(report.summaryLabel, '3RD WEEKLY REPORT');
   assert.deepEqual(report.collection.rows.map((row) => [row.label, row.accounts, row.gross, row.incentives, row.net, row.fidelity, row.penalty]), [['Jun 15, 2026', 1, 350, 50, 300, 20, 0], ['Jun 16, 2026', 1, 700, 100, 600, 0, 50]], 'by date; the other clerk\'s COL-3 is not counted');
   assert.deepEqual([report.newSales.total.accounts, report.newSales.total.gross, report.newSales.total.incentives], [1, 500, 50]);
-  assert.deepEqual(report.cash, { cashBeg: 0, cashBegEdit: null, salesNet: 450, collectionNet: 900, fidelity: 20, penalty: 50, turnoverShortOver: 0, turnoverSettled: 0, wholeAmountAdded: 0, pendingCash: 0, pendingTyped: 0, pendingReceived: 0, pendingEncoded: 0, pendingClosed: 0, pendingStill: 0, totalCashIn: 1420, carries: false, carriedFrom: [], openingMissing: false, nonCashNet: 0, nonCashRecorded: 0, fidelityNonCash: 0, penaltyNonCash: 0, handoverNonCash: 0, totalNet: 1350, expenses: 100, forwardedToBank: 0, turnedOverToFinance: 0, totalCashOut: 100, remainingCashOnHand: 1320, totals: 1420 }, 'the penalty is cash in');
+  assert.deepEqual(report.cash, { cashBeg: 0, cashBegEdit: null, salesNet: 450, collectionNet: 900, fidelity: 20, penalty: 50, turnoverShortOver: 0, turnoverSettled: 0, wholeAmountAdded: 0, pendingCash: 0, pendingTyped: 0, pendingReceived: 0, pendingEncoded: 0, pendingClosed: 0, pendingStill: 0, totalCashIn: 1420, carries: false, carriedFrom: [], openingMissing: false, nonCashNet: 0, nonCashRecorded: 0, fidelityNonCash: 0, penaltyNonCash: 0, handoverNonCash: 0, totalNet: 1420, expenses: 100, forwardedToBank: 0, turnedOverToFinance: 0, totalCashOut: 100, remainingCashOnHand: 1320, totals: 1420 }, 'the penalty is cash in');
   assert.deepEqual(report.masSummary.rows.map((row) => [row.name, row.sales.accounts, row.collections.accounts, row.collections.gross]), [['Maria', 1, 2, 1050]]);
   // Cash Beg is typed case by case (owner, October 13, 2026): the next week does not carry what was left.
   const next = await buildClerkReport('weekly', '2026-06-24', { employeeId: 'DPE-7', name: 'Clerk' });
@@ -3778,7 +3778,7 @@ test('from December 1, 2026 the cash is carried from a confirmed cash count: dai
     [1000, 900, 490, 120, 300, 200, 450, 1520], 'opening 1,000 + 900 cash + 120 pending − 300 bank − 200 Finance; GCash 450 + Fidelity 30 + penalty 10 not cash');
   assert.deepEqual([day1.cash.fidelity, day1.cash.penalty, day1.cash.fidelityNonCash, day1.cash.penaltyNonCash], [0, 0, 30, 10], 'not in the Fidelity Bond and Penalty lines');
   assert.match(day1.fidelityReceived[0].status, /GCash, not cash/);
-  assert.equal(day1.cash.totalNet, 1350, 'Total net (owner, December 2, 2026): 900 cash + 450 GCash, shown, not counted in cash');
+  assert.equal(day1.cash.totalNet, 1510, 'Total net, every inflow (owner, December 2, 2026): 900 cash + 120 cash received not yet recorded + 450 GCash + 30 Fidelity + 10 penalty by GCash, shown, not counted in cash');
   // Dec 2: starts with what was left on Dec 1 without the pending cash (encoded later, counted then).
   const day2 = await report('daily', '2026-12-02');
   assert.deepEqual([day2.cash.cashBeg, day2.cash.remainingCashOnHand], [1400, 2300]);
