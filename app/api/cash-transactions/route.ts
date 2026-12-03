@@ -1,4 +1,5 @@
 import { canManageUsers, userWithPageAccess } from "@/lib/auth-server";
+import { confirmedCashCounts } from "@/lib/cash-position";
 import { withEncoder } from "@/lib/encoder-context";
 import { createCashTransaction, getFinanceData, voidFinanceRecord } from "@/lib/finance-data";
 
@@ -6,7 +7,10 @@ const denied = () => Response.json({ success: false, message: "You do not have a
 
 export async function GET() {
   if (!(await userWithPageAccess("/cash-transactions"))) return denied();
-  try { const data = await getFinanceData(); return Response.json({ success: true, ledger: data.ledger, canVoid: await canManageUsers() }, { headers: { "Cache-Control": "private, no-store" } }); }
+  try {
+    const [data, cashCounts] = await Promise.all([getFinanceData(), confirmedCashCounts()]);
+    return Response.json({ success: true, ledger: data.ledger, cashCounts, canVoid: await canManageUsers() }, { headers: { "Cache-Control": "private, no-store" } });
+  }
   catch (error) { return Response.json({ success: false, message: error instanceof Error ? error.message : "Unable to load cash ledger." }, { status: 500 }); }
 }
 

@@ -7653,12 +7653,11 @@ test('from December 1, 2026 an audit waits for a confirmed cash count, and Recei
   const audit = h.load('lib/daily-audit.ts');
   // Before December 1 nothing changes; from it, no confirmed count stops the audit.
   await assert.rejects(audit.saveDailyAudit({ date: '2026-09-28', employeeId: 'MD-3', findings: '', result: 'With findings' }), /Describe the findings/);
-  await assert.rejects(audit.saveDailyAudit({ date: '2026-12-01', employeeId: 'MD-3', findings: '', result: 'Balanced' }), /no cash count confirmed by Finance on or before Dec 1, 2026/);
+  await assert.rejects(audit.saveDailyAudit({ date: '2026-12-01', employeeId: 'MD-3', findings: '', result: 'Balanced' }), /no cash count confirmed by Finance yet/);
   await seed('cash_counts', [{ count_id: 'CNT-P', employee_id: 'MD-3', branch: 'MATINA', count_date: '2026-12-01', amount: 500, status: 'Pending' }]);
   await assert.rejects(audit.saveDailyAudit({ date: '2026-12-01', employeeId: 'MD-3', findings: '', result: 'Balanced' }), /no cash count confirmed/, 'a count waiting for Finance does not count');
-  await query("update cash_counts set status = 'Confirmed', count_date = '2026-12-02'");
-  await assert.rejects(audit.saveDailyAudit({ date: '2026-12-01', employeeId: 'MD-3', findings: '', result: 'Balanced' }), /no cash count confirmed/, 'a count after the day does not carry into it');
-  await query("update cash_counts set count_date = '2026-12-01'");
+  // Any confirmed count, even one after the report's day (owner, December 3, 2026: counts are only for today).
+  await query("update cash_counts set status = 'Confirmed', count_date = '2026-12-03'");
   assert.equal((await audit.saveDailyAudit({ date: '2026-12-01', employeeId: 'MD-3', findings: '', result: 'Balanced' })).status, 'Draft');
 
   const report = h.load('app/api/clerk-report/route.ts');
@@ -7669,6 +7668,17 @@ test('from December 1, 2026 an audit waits for a confirmed cash count, and Recei
   assert.match(typed.message, /Choose who in Finance received the cash from the list/);
   const old = await (await finance('Old Finance')).json();
   assert.match(old.message, /Choose who in Finance received the cash from the list/, 'a resigned Finance employee is not on the list');
+  // The same cash to Finance again within 3 days is asked about first, and saved only when confirmed (December 3, 2026).
+  const first = await finance('Finance Person');
+  assert.equal(first.status, 200, JSON.stringify(await first.clone().json()));
+  const again = await finance('Finance Person');
+  assert.equal(again.status, 409);
+  assert.match((await again.json()).confirm, /₱100\.00 to Finance is already recorded .*\(DEP-.*\)\. The same cash is recorded once/);
+  const confirmed = await report.POST(request({ action: 'add-deposit', date: h.load('lib/account-rules.ts').todayInManila(), amount: 100, bankAccount: 'Finance Person', transferType: 'Turned over to Finance', remarks: '', confirmed: true }));
+  assert.equal(confirmed.status, 200, JSON.stringify(await confirmed.clone().json()));
+  assert.equal((await query("select count(*)::int as n from bank_deposits where transfer_type = 'Turned over to Finance'"))[0].n, 2);
+  // Confirmed cash counts for Cash Transactions: confirmed ones only.
+  assert.deepEqual((await h.load('lib/cash-position.ts').confirmedCashCounts()).map((item) => [item.id, item.date, item.amount]), [['CNT-P', '2026-12-03', 500]]);
 });
 
 test('the MAS Report downloads as a PDF: the heading, every MAS and the total, on as many pages as needed (December 1, 2026)', async () => {

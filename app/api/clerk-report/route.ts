@@ -6,7 +6,8 @@ import { asAuditPeriod, auditedEmployees, clerkAuditView, clerkItemDay, periodSp
 import { getEmployees } from "@/lib/employees";
 import { manilaNow } from "@/lib/remittance-deadline";
 import { getReportRemarks } from "@/lib/report-remarks";
-import { addDeposit, editDeposit, saveCashBeg, saveReportNotes, voidDeposit } from "@/lib/clerk-cash";
+import { addDeposit, editDeposit, sameFinanceTurnover, saveCashBeg, saveReportNotes, voidDeposit } from "@/lib/clerk-cash";
+import { formatDate } from "@/lib/date-format";
 import { FINANCE_TURNOVER } from "@/lib/cash-turnover";
 import { listCashCounts, recordCashCount } from "@/lib/cash-position";
 import { depositDayProblem } from "@/lib/deposit-day";
@@ -174,6 +175,10 @@ export const POST = withEncoder(async (request: Request) => {
         const dayProblem = depositDayProblem(body);
         if (dayProblem) throw new Error(dayProblem);
         await assertFinanceReceiver(body);
+        if (text(body.transferType) === FINANCE_TURNOVER && body.confirmed !== true) {
+          const same = await sameFinanceTurnover(clerk, text(body.date), Math.round(Number(body.amount) * 100) / 100);
+          if (same) return Response.json({ success: false, confirm: `₱${Number(body.amount).toLocaleString("en-PH", { minimumFractionDigits: 2 })} to Finance is already recorded for ${clerk.branch} on ${formatDate(same.date)} (${same.id}). The same cash is recorded once, on the day whose cash it is: if this is that cash, cancel and edit or void the other record. Save another turnover of the same amount?` }, { status: 409 });
+        }
         const saved = await addDeposit(body, clerk);
         return Response.json({ success: true, message: `Deposit ${saved.id} saved.` });
       }

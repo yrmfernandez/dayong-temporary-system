@@ -1,6 +1,6 @@
 "use client";
 
-import { promptDialog } from "@/components/app-dialog";
+import { confirmDialog, promptDialog } from "@/components/app-dialog";
 import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, Eye, Printer, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
@@ -118,7 +118,14 @@ export function ClerkReport({ kind, review = false, employeeId: fixedEmployee, d
     setMessage(""); setSaved(null); setSaving(true);
     try {
       const response = await fetch("/api/clerk-report", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind, date: reportDate, reportKind: kind, reportDate, reportTo: data?.report.to ?? "", branch: data?.branch === "all" ? "" : data?.branch ?? "", ...body }) });
-      const result = await readApiResponse(response) as { success?: boolean; message?: string };
+      const result = await readApiResponse(response) as { success?: boolean; message?: string; confirm?: string };
+      // The server asks first (e.g. the same cash to Finance already recorded): saved only when the clerk confirms.
+      if (result.confirm && !body.confirmed) {
+        setSaving(false);
+        if (await confirmDialog(result.confirm, { title: "Check before saving", confirmLabel: "Save anyway" })) return await act({ ...body, confirmed: true });
+        setMessage("Not saved."); setSaved({ ok: false, text: "Not saved." });
+        return false;
+      }
       const ok = response.ok && Boolean(result.success);
       const text = result.message || (ok ? "Saved." : "Unable to save.");
       setMessage(text); setSaved({ ok, text });
@@ -835,6 +842,10 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
   // the money stayed in their cash on hand): the entries are cash, so it is cash deposited.
   const masKey = deposit.mas.trim().toLowerCase();
   const noNonCashEntries = askCashOrNot && deposit.nonCash === true && !report.entries.some((entry) => !entry.cash && (!masKey || entry.person.trim().toLowerCase() === masKey));
+  // The reverse (owner, December 3, 2026: AMBASING, CHARNNY typed PUYA, JIRAMAY's 722.40 bank deposit batch again as cash
+  // deposited, so her cash went negative): every entry of the MAS in this report is bank or e-wallet, so no cash came in.
+  const masEntries = masKey ? report.entries.filter((entry) => entry.person.trim().toLowerCase() === masKey) : [];
+  const noCashEntries = askCashOrNot && deposit.nonCash === false && masEntries.length > 0 && masEntries.every((entry) => !entry.cash);
   const [turnover, setTurnover] = useState(editingTurnover
     ? { date: editingTurnover.date, receivedBy: editingTurnover.bankAccount, amount: String(editingTurnover.amount), mas: editingTurnover.mas, remarks: editingTurnover.remarks }
     : { date: inPeriod, receivedBy: lastFinanceReceiver(), amount: "", mas: "", remarks: "" });
@@ -930,6 +941,7 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
             <label className="flex items-start gap-2"><input type="radio" name="deposit-kind" className="mt-1" checked={deposit.nonCash === true} onChange={() => setDeposit({ ...deposit, nonCash: true })} /><span><strong>Non-cash transfer</strong> (GCash, bank transfer, online payment received): no cash out; counted in Non-cash transfers recorded.{looksNonCash && deposit.nonCash === null && <span className="ml-1 text-amber-700 dark:text-amber-400">Likely, from the type of transfer.</span>}</span></label>
             <label className="flex items-start gap-2"><input type="radio" name="deposit-kind" className="mt-1" checked={deposit.nonCash === false} onChange={() => setDeposit({ ...deposit, nonCash: false })} /><span><strong>Cash deposited to the bank</strong>: cash out of the cash on hand (Bank deposits).</span></label>
             {noNonCashEntries && <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">This report has no bank or e-wallet entries{masKey ? ` for ${deposit.mas.trim()}` : ""}: they were encoded as Cash, so the cash on hand counts this money. If it was paid into the bank for those entries, or it is cash you deposited, choose Cash deposited to the bank (or correct the entries&apos; payment method).</p>}
+            {noCashEntries && <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Every entry of {deposit.mas.trim()} in this report is paid by bank or e-wallet ({[...new Set(masEntries.map((entry) => entry.paymentMethod).filter(Boolean))].join(", ")}): no cash came in for them, and their batch is already in Bank deposits as non-cash. If this is that bank deposit, choose Non-cash transfer; Cash deposited takes it out of cash you do not hold.</p>}
           </fieldset>}
         </div>
         <div className="flex gap-2">

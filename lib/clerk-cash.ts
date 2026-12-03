@@ -124,6 +124,20 @@ function depositFields(input: Record<string, unknown>) {
   return { deposit_date: date, bank_account_name: bankAccount, amount, transfer_type: transferType, mas: text(input.mas).slice(0, 100), remarks: text(input.remarks).slice(0, 500), non_cash: nonCash, whole_amount_added: added > 0 ? added : null };
 }
 
+/**
+ * The same cash to Finance already recorded (owner, December 3, 2026: BARRIENTOS, RUTCHELYN recorded the 16,024.80 she
+ * held at the end of December 1 twice, dated December 1 and December 2, so December 2 went negative): another Turned over
+ * to Finance of the clerk, branch and amount within 3 days of the date, not voided. The report asks before saving it.
+ */
+export async function sameFinanceTurnover(clerk: { employeeId: string; branch: string }, date: string, amount: number) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !(amount > 0)) return null;
+  const [row] = await currentDb().select({ id: depositsTable.deposit_id, date: depositsTable.deposit_date }).from(depositsTable).where(and(
+    eq(depositsTable.employee_id, clerk.employeeId), sql`lower(trim(coalesce(${depositsTable.branch}, ''))) = ${clerk.branch.trim().toLowerCase()}`,
+    eq(depositsTable.transfer_type, FINANCE_TURNOVER), sql`coalesce(${depositsTable.status}, '') <> 'Voided'`, sql`${depositsTable.amount} = ${amount}`,
+    sql`${depositsTable.deposit_date} between ${date}::date - 3 and ${date}::date + 3`)).limit(1);
+  return row ? { id: row.id, date: text(row.date) } : null;
+}
+
 export async function addDeposit(input: Record<string, unknown>, clerk: { employeeId: string; name: string; branch: string }, handoverClearingId = "") {
   const fields = depositFields(input);
   getEncoder();

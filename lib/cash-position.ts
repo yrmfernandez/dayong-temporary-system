@@ -88,6 +88,16 @@ export async function listCashCounts(employeeId = "", limit = 200): Promise<Cash
   return rows.map(toCount);
 }
 
+/**
+ * Cash counts confirmed by Finance, newest first, for the summary in Cash Transactions (owner, December 3, 2026: "how to
+ * find the summary of cash approved in cash counts? can it be put in cash transactions?"). The cash each clerk held at
+ * the start of a day: a balance, not money received, so it is shown beside the ledger and never added to it.
+ */
+export async function confirmedCashCounts(limit = 2000) {
+  const rows = await getDb().select().from(counts).where(eq(counts.status, "Confirmed")).orderBy(desc(counts.count_date), desc(counts.row_seq)).limit(limit);
+  return rows.map(toCount).map(({ id, employeeName, branch, date, amount, decidedBy, decidedAt, decisionNote }) => ({ id, employeeName, branch, date, amount, decidedBy, decidedAt, decisionNote }));
+}
+
 /** The latest confirmed count of each branch of the clerk on or before `day` (by lowercase branch). */
 export async function confirmedCountsOn(employeeId: string, day: string): Promise<Map<string, CashCount>> {
   const rows = await currentDb().select().from(counts).where(and(eq(counts.employee_id, employeeId), eq(counts.status, "Confirmed"), lte(counts.count_date, day)))
