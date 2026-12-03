@@ -149,18 +149,37 @@ async function clerkFidelitySlips(employeeId: string, from: string, to: string) 
 }
 
 /**
- * The cash a clerk holds at the start of `start` for `branch` ("" = every branch with a confirmed count), from
- * CARRY_START (owner, November 24, 2026; lib/cash-position.ts): each branch's latest cash count confirmed on or before
- * `start`, plus the report's own cash in and out from the count's day to the day before `start`. Null when no count is
- * confirmed for the branch. `loaded` passes lists the report has already read.
+ * The cash a clerk holds at the start of `start` for `branch` ("" = every branch), from CARRY_START (owner, November 24,
+ * 2026; lib/cash-position.ts): each branch's latest cash count confirmed on or before `start`, plus the report's own cash
+ * in and out from the count's day to the day before `start`. Without a confirmed count (owner, December 3, 2026: the
+ * reports of clerks without a count opened at zero every day, so cash not remitted disappeared the next day) the branch
+ * starts at CARRY_START with the Cash Beg typed on that day's daily report (zero when none) and carries from there, like a
+ * count; Cash Beg typed on later days no longer replaces the carried cash. `counts` lists the confirmed counts used only.
+ * `loaded` passes lists the report has already read.
  */
-export async function cashHeldAtStart(employeeId: string, branch: string, start: string, loaded?: { expenses?: Awaited<ReturnType<typeof clerkExpenses>>; deposits?: BankDeposit[] }) {
+export async function cashHeldAtStart(employeeId: string, branch: string, start: string, loaded?: { expenses?: Awaited<ReturnType<typeof clerkExpenses>>; deposits?: BankDeposit[]; cashBegEdits?: Awaited<ReturnType<typeof getCashBegEdits>> }) {
+  if (start < CARRY_START) return null;
   const confirmed = await confirmedCountsOn(employeeId, start);
   const key = (value: string) => text(value).toLowerCase();
-  const used = (branch ? [confirmed.get(key(branch))] : [...confirmed.values()]).filter((count): count is CashCount => Boolean(count));
-  if (!used.length) return null;
-  const to = dayBefore(start), from = used.map((count) => count.date).sort()[0];
-  const [cashNames, expenses, deposits] = await Promise.all([cashMethodNames(), loaded?.expenses ?? clerkExpenses(employeeId, to), loaded?.deposits ?? getDeposits(employeeId, to)]);
+  const real = (branch ? [confirmed.get(key(branch))] : [...confirmed.values()]).filter((count): count is CashCount => Boolean(count));
+  const to0 = dayBefore(start);
+  const [expenses0, deposits0, edits] = await Promise.all([loaded?.expenses ?? clerkExpenses(employeeId, to0), loaded?.deposits ?? getDeposits(employeeId, to0), loaded?.cashBegEdits ?? getCashBegEdits(employeeId)]);
+  // Branches without a confirmed count start at CARRY_START from the Cash Beg typed that day (its latest; "" = before the split).
+  const typedStart = (name: string) => {
+    const ofDay = edits.filter((edit) => edit.kind === "daily" && edit.start === CARRY_START);
+    return (ofDay.filter((edit) => key(edit.branch) === key(name)).at(-1) ?? (ofDay.every((edit) => !edit.branch) ? ofDay.at(-1) : undefined))?.amount ?? 0;
+  };
+  const counted = new Set(real.map((count) => key(count.branch)));
+  let names: string[] = branch ? [branch] : [];
+  if (!branch) {
+    const seen = await entryCashByDay(employeeId, CARRY_START, to0 >= CARRY_START ? to0 : CARRY_START, await cashMethodNames());
+    names = [...new Set([...seen.map((row) => row.branch), ...expenses0.filter((item) => item.recordedOn >= CARRY_START).map((item) => item.branch), ...deposits0.filter((item) => item.date >= CARRY_START).map((item) => item.branch)].map(text).filter(Boolean).map(key))];
+  }
+  const starts = names.filter((name) => !counted.has(key(name))).map((name) => ({ id: "", branch: name, date: CARRY_START, amount: Number(typedStart(name)) || 0 }) as unknown as CashCount);
+  const used = [...real, ...starts];
+  if (!used.length) return { amount: 0, counts: real };
+  const to = to0, from = used.map((count) => count.date).sort()[0];
+  const [cashNames, expenses, deposits] = await Promise.all([cashMethodNames(), expenses0, deposits0]);
   // Pending cash per MAS as cash flow (lib/pending-cash.ts pendingFlow): in when received, off when encoded or closed.
   const pendingSince = await pendingLines(employeeId, to);
   const [entries, slips, turnover] = from <= to
@@ -179,7 +198,7 @@ export async function cashHeldAtStart(employeeId: string, branch: string, start:
       + deposits.filter((item) => !item.nonCash && mine(item.branch) && within(item.date)).reduce((acc, item) => acc + item.amount, 0);
     return sum + count.amount + cashIn + pendingFlow(pendingSince, within, count.branch).net - cashOut;
   }, 0);
-  return { amount: round(total), counts: used };
+  return { amount: round(total), counts: real };
 }
 
 /**
@@ -236,11 +255,11 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
     : perBranch.length ? { amount: round(perBranch.reduce((total, edit) => total + edit.amount, 0)), reason: perBranch.map((edit) => `${edit.branch || "earlier"} ₱${edit.amount}: ${edit.reason}`).join("; "), updatedAt: perBranch.map((edit) => edit.updatedAt).sort().at(-1) ?? "", updatedBy: [...new Set(perBranch.map((edit) => edit.updatedBy))].join(", "), kind, start, branch: "" } : null;
   /*
    * From CARRY_START (owner, November 24, 2026; lib/cash-position.ts) a report starts with the cash held at the start of
-   * its first day, from the clerk's cash counts confirmed by Finance; the typed Cash Beg is used only until a count is
-   * confirmed (openingMissing says so).
+   * its first day, from the clerk's cash counts confirmed by Finance, or without one from the Cash Beg typed on
+   * CARRY_START's report, carried day by day (owner, December 3, 2026; cashHeldAtStart). openingMissing: no count confirmed yet.
    */
   const carries = start >= CARRY_START;
-  const carried = carries ? await cashHeldAtStart(clerk.employeeId, branch, start, { expenses: expensesAll, deposits: depositsAll }) : null;
+  const carried = carries ? await cashHeldAtStart(clerk.employeeId, branch, start, { expenses: expensesAll, deposits: depositsAll, cashBegEdits }) : null;
   /*
    * Pending cash per MAS (owner, December 2, 2026; lib/pending-cash.ts), from CARRY_START: what is still pending at the
    * end of the report's last day is cash held, so it is cash in; it is not carried (the entries bring it in when encoded).
@@ -333,9 +352,9 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
       ...fidelitySlips.map((item) => ({ id: item.id, kind: "slip" as const, masName: item.masName, branch: item.branch, date: item.date, when: whenLabel(kind, item.date, weeks), amount: item.amount, status: item.cash ? item.status : `${item.status} (${item.paidBy}, not cash)`, remarks: item.remarks || "Handed in after encoding" })),
     ].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id)),
     cash: {
-      cashBeg, cashBegEdit: carried ? null : typedCashBeg, salesNet: salesCashNet, collectionNet: collectionCashNet, fidelity, penalty, turnoverShortOver, turnoverSettled, wholeAmountAdded, pendingCash, pendingTyped: notes.pendingCash, pendingReceived: pendingMoves.received, pendingEncoded: pendingMoves.encoded, pendingClosed: pendingMoves.closed, pendingStill, totalCashIn,
+      cashBeg, cashBegEdit: carried && (carried.counts.length || start !== CARRY_START) ? null : typedCashBeg, salesNet: salesCashNet, collectionNet: collectionCashNet, fidelity, penalty, turnoverShortOver, turnoverSettled, wholeAmountAdded, pendingCash, pendingTyped: notes.pendingCash, pendingReceived: pendingMoves.received, pendingEncoded: pendingMoves.encoded, pendingClosed: pendingMoves.closed, pendingStill, totalCashIn,
       /** From CARRY_START: Cash Beg is the cash held at the start (carried from these confirmed counts); openingMissing: no count confirmed yet. */
-      carries, carriedFrom: carried?.counts.map((count) => ({ id: count.id, branch: count.branch, date: count.date, amount: count.amount })) ?? [], openingMissing: carries && !carried,
+      carries, carriedFrom: carried?.counts.map((count) => ({ id: count.id, branch: count.branch, date: count.date, amount: count.amount })) ?? [], openingMissing: carries && !carried?.counts.length,
       /** Bank and e-wallet payments (not cash), and Cash Flow records marked non-cash: shown, not counted. */
       nonCashNet, nonCashRecorded, fidelityNonCash, penaltyNonCash, handoverNonCash,
       /**

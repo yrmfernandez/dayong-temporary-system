@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, lte, sql } from "drizzle-orm";
 
-import { getDb, inTransaction, schema } from "@/lib/db";
+import { currentDb, getDb, inTransaction, schema } from "@/lib/db";
 import { getEncoder } from "@/lib/encoder-context";
 import { cashCountProblem } from "@/lib/cash-count";
 import { createReadableId } from "@/lib/readable-id";
@@ -49,6 +49,9 @@ export async function recordCashCount(clerk: { employeeId: string; name: string 
   if (!branch) throw new Error("Choose the branch whose cash you counted.");
   if (!validDate(date) || date < CARRY_START) throw new Error(`Choose the day of the count (from ${CARRY_START}).`);
   if (date > today) throw new Error("The count cannot be for a day after today.");
+  // Only today (owner, December 3, 2026): CABALLERO, JENNY recorded on December 2 a count dated December 1 of the cash she
+  // was remitting for that day, so December 1 opened with it and counted the same cash twice.
+  if (date < today) throw new Error("A cash count is the cash you hold now, at the start of today: record it for today, not for a day already past.");
   if (!Number.isFinite(amount) || amount < 0) throw new Error("Enter the cash counted (zero or more).");
   const problem = cashCountProblem(denominations, amount);
   if (problem) throw new Error(problem);
@@ -87,7 +90,7 @@ export async function listCashCounts(employeeId = "", limit = 200): Promise<Cash
 
 /** The latest confirmed count of each branch of the clerk on or before `day` (by lowercase branch). */
 export async function confirmedCountsOn(employeeId: string, day: string): Promise<Map<string, CashCount>> {
-  const rows = await getDb().select().from(counts).where(and(eq(counts.employee_id, employeeId), eq(counts.status, "Confirmed"), lte(counts.count_date, day)))
+  const rows = await currentDb().select().from(counts).where(and(eq(counts.employee_id, employeeId), eq(counts.status, "Confirmed"), lte(counts.count_date, day)))
     .orderBy(desc(counts.count_date), desc(counts.row_seq));
   const latest = new Map<string, CashCount>();
   for (const row of rows) if (!latest.has(branchKey(row.branch))) latest.set(branchKey(row.branch), toCount(row));

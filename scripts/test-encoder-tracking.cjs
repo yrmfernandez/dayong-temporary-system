@@ -3766,8 +3766,9 @@ test('from December 1, 2026 the cash is carried from a confirmed cash count: dai
   const before = await report('daily', '2026-12-01');
   assert.deepEqual([before.cash.carries, before.cash.openingMissing, before.cash.cashBeg], [true, true, 0]);
   await assert.rejects(() => runAsSystem(() => recordCashCount({ employeeId: 'DPE-7', name: 'Clerk' }, { branch: 'AGDAO', date: '2026-11-30', amount: 1000 }, '2026-12-05')), /from 2026-12-01/);
-  await assert.rejects(() => runAsSystem(() => recordCashCount({ employeeId: 'DPE-7', name: 'Clerk' }, { branch: 'AGDAO', date: '2026-12-01', amount: 1000, denominations: '500x1' }, '2026-12-05')), /adds up to/);
-  const { id } = await runAsSystem(() => recordCashCount({ employeeId: 'DPE-7', name: 'Clerk' }, { branch: 'AGDAO', date: '2026-12-01', amount: 1000, denominations: '500x2' }, '2026-12-05'));
+  await assert.rejects(() => runAsSystem(() => recordCashCount({ employeeId: 'DPE-7', name: 'Clerk' }, { branch: 'AGDAO', date: '2026-12-01', amount: 1000, denominations: '500x1' }, '2026-12-01')), /adds up to/);
+  await assert.rejects(() => runAsSystem(() => recordCashCount({ employeeId: 'DPE-7', name: 'Clerk' }, { branch: 'AGDAO', date: '2026-12-01', amount: 1000 }, '2026-12-02')), /start of today/, 'only today (owner, December 3, 2026)');
+  const { id } = await runAsSystem(() => recordCashCount({ employeeId: 'DPE-7', name: 'Clerk' }, { branch: 'AGDAO', date: '2026-12-01', amount: 1000, denominations: '500x2' }, '2026-12-01'));
   assert.equal((await report('daily', '2026-12-01')).cash.openingMissing, true, 'a pending count is not used');
   await assert.rejects(() => runAsSystem(() => decideCashCount(id, 'confirm', '', { employeeId: 'DPE-7', name: 'Clerk', isAdmin: false })), /Another person confirms/);
   await runAsSystem(() => decideCashCount(id, 'confirm', '', { employeeId: 'FIN-1', name: 'Finance', isAdmin: false }));
@@ -3788,11 +3789,11 @@ test('from December 1, 2026 the cash is carried from a confirmed cash count: dai
   assert.deepEqual([month.cash.cashBeg, month.cash.remainingCashOnHand], [1000, 2300], 'December: from the count');
   assert.equal((await report('daily', '2026-12-31')).cash.cashBeg, 2300, 'Dec 31 starts with the month\'s cash');
   // A later count of a different amount becomes the new starting point once confirmed.
-  const second = await runAsSystem(() => recordCashCount({ employeeId: 'DPE-7', name: 'Clerk' }, { branch: 'AGDAO', date: '2026-12-03', amount: 2250, note: 'Short 50' }, '2026-12-05'));
+  const second = await runAsSystem(() => recordCashCount({ employeeId: 'DPE-7', name: 'Clerk' }, { branch: 'AGDAO', date: '2026-12-03', amount: 2250, note: 'Short 50' }, '2026-12-03'));
   await runAsSystem(() => decideCashCount(second.id, 'confirm', 'Short 50, MAS to pay', { employeeId: 'FIN-1', name: 'Finance', isAdmin: false }));
   assert.equal((await report('daily', '2026-12-03')).cash.cashBeg, 2250);
   // Finance sees each pending count with what the system expected that day; a clerk cannot open the list.
-  const third = await runAsSystem(() => recordCashCount({ employeeId: 'DPE-7', name: 'Clerk' }, { branch: 'AGDAO', date: '2026-12-04', amount: 2000 }, '2026-12-05'));
+  const third = await runAsSystem(() => recordCashCount({ employeeId: 'DPE-7', name: 'Clerk' }, { branch: 'AGDAO', date: '2026-12-04', amount: 2000 }, '2026-12-04'));
   const countsRoute = h.load('app/api/cash-counts/route.ts');
   h.setUser({ userId: 'USR-7', employeeId: 'DPE-7', name: 'Clerk', roleNames: ['Entry Clerk'], permissions: {} });
   assert.equal((await countsRoute.GET()).status, 403);
@@ -3828,7 +3829,7 @@ test('pending cash per MAS: in the cash on hand until encoded, in parts or with 
   const by = { employeeId: 'DPE-7', isAdmin: false, name: 'Clerk' };
   const report = (kind, day) => buildClerkReport(kind, day, clerk, 'AGDAO');
   const sys = (work) => runAsSystem(work);
-  const count = await sys(() => recordCashCount(clerk, { branch: 'AGDAO', date: '2026-12-01', amount: 1000 }, '2026-12-05'));
+  const count = await sys(() => recordCashCount(clerk, { branch: 'AGDAO', date: '2026-12-01', amount: 1000 }, '2026-12-01'));
   await sys(() => decideCashCount(count.id, 'confirm', '', { employeeId: 'FIN-1', name: 'Finance', isAdmin: false }));
 
   await assert.rejects(() => sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-1', masName: 'Maria', amount: 100, date: '2026-11-30' }, clerk, '2026-12-05')), /from 2026-12-01/);
@@ -3865,7 +3866,7 @@ test('pending cash per MAS: in the cash on hand until encoded, in parts or with 
   assert.equal(day4.pending[0].status, 'Encoded');
   assert.equal((await report('weekly', '2026-12-02')).cash.remainingCashOnHand, 4550, 'the week ends on the same cash');
   // A count on Dec 3 holds the 2,350 still pending then: the carry starts from it as counted.
-  const counted = await sys(() => recordCashCount(clerk, { branch: 'AGDAO', date: '2026-12-03', amount: 3350 }, '2026-12-05'));
+  const counted = await sys(() => recordCashCount(clerk, { branch: 'AGDAO', date: '2026-12-03', amount: 3350 }, '2026-12-03'));
   await sys(() => decideCashCount(counted.id, 'confirm', '', { employeeId: 'FIN-1', name: 'Finance', isAdmin: false }));
   const recounted = await report('daily', '2026-12-03');
   assert.deepEqual([recounted.cash.cashBeg, recounted.cash.remainingCashOnHand], [3350, 4550]);
@@ -3902,7 +3903,14 @@ test('pending cash per MAS: in the cash on hand until encoded, in parts or with 
   const held = await sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-1', masName: 'Maria', amount: 350, date: '2026-12-03' }, noCount, '2026-12-05'));
   await sys(() => pendingCash.applyPendingCash({ employeeId: 'DPE-9', branch: 'AGDAO', masEmployeeId: 'MAS-1', batch: 'Collections', entryIds: ['COL-4'], batchTotal: 350, applied: [{ id: held.id, amount: 350 }], today: '2026-12-04' }));
   const [other3, other4] = [await buildClerkReport('daily', '2026-12-03', noCount, 'AGDAO'), await buildClerkReport('daily', '2026-12-04', noCount, 'AGDAO')];
-  assert.deepEqual([other3.cash.openingMissing, other3.cash.remainingCashOnHand, other4.cash.cashBeg, other4.cash.collectionNet, other4.cash.remainingCashOnHand], [true, 350, 0, 350, 0], 'the next day nets to nothing');
+  assert.deepEqual([other3.cash.openingMissing, other3.cash.remainingCashOnHand, other4.cash.cashBeg, other4.cash.collectionNet, other4.cash.remainingCashOnHand], [true, 350, 350, 350, 350], 'without a count the cash is carried (owner, December 3, 2026): the 350 held on the 3rd opens the 4th, encoded that day it is counted once, still held');
+  // The Cash Beg typed on December 1 is the starting point; one typed on a later day does not replace the carried cash.
+  const { saveCashBeg: typeCashBeg } = h.load('lib/clerk-cash.ts');
+  await query(`insert into employees (employee_id, full_name) values ('DPE-9', 'Other') on conflict do nothing`);
+  await sys(() => typeCashBeg('DPE-9', 'daily', '2026-12-01', { cashBeg: 500, reason: 'Cash held from November' }, 'AGDAO'));
+  await sys(() => typeCashBeg('DPE-9', 'daily', '2026-12-04', { cashBeg: 9999, reason: 'Typed by mistake' }, 'AGDAO'));
+  const [start1, again4] = [await buildClerkReport('daily', '2026-12-01', noCount, 'AGDAO'), await buildClerkReport('daily', '2026-12-04', noCount, 'AGDAO')];
+  assert.deepEqual([start1.cash.cashBeg, start1.cash.cashBegEdit?.amount, again4.cash.cashBeg, again4.cash.cashBegEdit, again4.cash.remainingCashOnHand], [500, 500, 850, null, 850], 'Dec 1 typed 500 carried; the 9,999 typed on Dec 4 is not used');
   await query(`update collections set encoded_by_employee_id = 'DPE-7' where collection_id = 'COL-4'`);
   await sys(() => pendingCash.releasePendingUses(['COL-4']));
   assert.equal((await pendingCash.openPendingFor('DPE-7', 'AGDAO', 'MAS-1', 'Collections'))[0].left, 350, 'COL-4 deleted: its 350 is pending again');
@@ -7584,7 +7592,7 @@ test('Remitted whole amount: cash to Finance rounded up to whole pesos counts th
   const { recordCashCount, decideCashCount } = h.load('lib/cash-position.ts');
   const { addDeposit } = h.load('lib/clerk-cash.ts');
   const clerk = { employeeId: 'DPE-7', name: 'Clerk', branch: 'AGDAO' };
-  const { id } = await runAsSystem(() => recordCashCount(clerk, { branch: 'AGDAO', date: '2026-12-01', amount: 0 }, '2026-12-05'));
+  const { id } = await runAsSystem(() => recordCashCount(clerk, { branch: 'AGDAO', date: '2026-12-01', amount: 0 }, '2026-12-01'));
   await runAsSystem(() => decideCashCount(id, 'confirm', '', { employeeId: 'FIN-1', name: 'Finance', isAdmin: false }));
   const finance = (extra) => ({ date: '2026-12-01', amount: 901, bankAccount: 'Finance Officer', transferType: 'Turned over to Finance', remarks: '', ...extra });
   await assert.rejects(() => runAsSystem(() => addDeposit(finance({ amount: 902, wholeAmountAdded: 1.47 }), clerk)), /only for centavos/);

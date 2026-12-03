@@ -121,7 +121,7 @@ function depositFields(input: Record<string, unknown>) {
   const added = toFinance ? Math.round((Number(input.wholeAmountAdded) || 0) * 100) / 100 : 0;
   const wholeProblem = wholeAmountProblem(amount, added);
   if (wholeProblem) throw new Error(wholeProblem);
-  return { deposit_date: date, bank_account_name: bankAccount, amount, transfer_type: transferType, mas: text(input.mas).slice(0, 100), remarks: text(input.remarks).slice(0, 200), non_cash: nonCash, whole_amount_added: added > 0 ? added : null };
+  return { deposit_date: date, bank_account_name: bankAccount, amount, transfer_type: transferType, mas: text(input.mas).slice(0, 100), remarks: text(input.remarks).slice(0, 500), non_cash: nonCash, whole_amount_added: added > 0 ? added : null };
 }
 
 export async function addDeposit(input: Record<string, unknown>, clerk: { employeeId: string; name: string; branch: string }, handoverClearingId = "") {
@@ -147,6 +147,10 @@ export async function addDeposit(input: Record<string, unknown>, clerk: { employ
  * so they are out of the cash summary too; lib/clerk-report.ts). One reference may be on
  * several batches (one transfer for New Sales and Collections, or for several days), as a non-cash record takes no
  * cash out. Runs inside the batch's save. Returns the deposit ID.
+ *
+ * By MAS (owner, December 3, 2026: "don't split the new sales and collections, it should be by mas"): a batch of a MAS
+ * whose record of the same day, branch and method (a batch record, not a handover line) is already saved adds its amount
+ * and its reference and entries to that record, so New Sales and Collections of one MAS are one record.
  */
 export async function recordBatchTransfer(input: { kind: "New Sales" | "Collections"; branch: string; mas: string; method: string; reference: string; amount: number; entryIds: string[]; parts?: string[] }) {
   const clerk = currentEncoder();
@@ -157,6 +161,16 @@ export async function recordBatchTransfer(input: { kind: "New Sales" | "Collecti
   // Which parts the transfer paid (lib/payment-parts.ts), when not only the remittance: e.g. "Fidelity" or "Remittance + Penalty".
   const parts = input.parts && !(input.parts.length === 1 && input.parts[0] === "Remittance") ? ` (${input.parts.join(" + ")})` : "";
   const remarks = `Ref ${input.reference.trim()} · ${input.kind} ${first ?? ""}${more > 0 ? ` +${more}` : ""}${parts}`.slice(0, 200);
+  const merged = await inTransaction(async (tx) => {
+    const [same] = await tx.select().from(depositsTable).where(and(eq(depositsTable.employee_id, clerk.employeeId), eq(depositsTable.deposit_date, date), ne(depositsTable.status, "Voided"), eq(depositsTable.non_cash, true),
+      sql`lower(coalesce(${depositsTable.branch}, '')) = ${input.branch.trim().toLowerCase()}`, sql`lower(coalesce(${depositsTable.mas}, '')) = ${input.mas.trim().toLowerCase()}`,
+      sql`lower(coalesce(${depositsTable.transfer_type}, '')) = ${input.method.trim().toLowerCase()}`, sql`${depositsTable.handover_clearing_id} is null`, sql`${depositsTable.remarks} ~ ' · (New Sales|Collections) '`))
+      .orderBy(depositsTable.deposit_id).limit(1).for("update");
+    if (!same) return null;
+    await tx.update(depositsTable).set({ amount: Math.round((Number(same.amount) + amount) * 100) / 100, remarks: `${text(same.remarks)}; ${remarks}`.slice(0, 500) }).where(eq(depositsTable.deposit_id, same.deposit_id));
+    return same.deposit_id;
+  });
+  if (merged) return merged;
   const saved = await addDeposit({ date, amount, bankAccount: input.method, transferType: input.method, mas: input.mas, remarks, nonCash: true }, { employeeId: clerk.employeeId, name: clerk.name, branch: input.branch });
   return saved.id;
 }

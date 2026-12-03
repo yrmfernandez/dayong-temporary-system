@@ -150,6 +150,13 @@ export function ClerkReport({ kind, review = false, employeeId: fixedEmployee, d
   const editable = own && !data?.audit.lock;
   const entries = report ? filterEntries(report.entries, entryFilter) : [];
   const filtering = JSON.stringify(entryFilter) !== JSON.stringify(NO_FILTER);
+  // Bank deposits by MAS (owner, December 3, 2026): the records a New Sales or Collections batch saved by itself for one
+  // MAS, day, branch and method are one line; Edit and Void stay per record. New ones are saved as one (recordBatchTransfer).
+  const depositGroups = report ? [...report.deposits.reduce((groups, item) => {
+    const batchRecord = item.nonCash && !item.handoverClearingId && / · (New Sales|Collections) /.test(item.remarks);
+    const key = batchRecord ? ["batch", item.date, item.branch, item.mas, item.transferType].map((value) => String(value ?? "").trim().toLowerCase()).join("|") : `one|${item.id}`;
+    return groups.set(key, [...(groups.get(key) ?? []), item]);
+  }, new Map<string, typeof report.deposits>()).values()] : [];
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end gap-3 print:hidden">
@@ -219,9 +226,9 @@ export function ClerkReport({ kind, review = false, employeeId: fixedEmployee, d
                 rows={report.cashFlowTotals
                   // Monthly and yearly: the total of each week / month (owner, October 20, 2026); deposits are edited on the daily or weekly report.
                   ? report.cashFlowTotals.map((item) => [item.bankAccount, item.when, money(item.amount), item.transferType, item.mas, `${item.count} deposit${item.count === 1 ? "" : "s"}`])
-                  : report.deposits.map((item) => [item.bankAccount, item.when, money(item.amount), item.transferType, item.mas, [item.handoverClearingId ? "Received with the handover, not cash" : item.nonCash ? "Not cash" : "", item.remarks, financeLabel(item)].filter(Boolean).join(" · ")])}
+                  : depositGroups.map((group) => { const item = group[0]; return [item.bankAccount, item.when, money(group.reduce((total, one) => total + Math.round(one.amount * 100), 0) / 100), item.transferType, item.mas, [item.handoverClearingId ? "Received with the handover, not cash" : item.nonCash ? "Not cash" : "", group.map((one) => one.remarks).filter(Boolean).join("; "), financeLabel(item)].filter(Boolean).join(" · ")]; })}
                 total={report.depositTotal}
-                action={editable && !report.cashFlowTotals ? (index) => <span className="flex gap-2 print:hidden"><button type="button" className="text-xs text-primary underline" onClick={() => { setEditingDeposit(report.deposits[index]); setTimeout(() => document.getElementById(isFinanceTurnover(report.deposits[index]) ? "finance-form" : "deposit-form")?.scrollIntoView({ behavior: "smooth", block: "center" }), 50); }}>Edit</button><button type="button" className="text-xs text-red-700 underline" onClick={async () => { const reason = await promptDialog("Why is this deposit being voided?", { required: true }); if (reason) void act({ action: "void-deposit", id: report.deposits[index].id, reason }); }}>Void</button></span> : undefined} />
+                action={editable && !report.cashFlowTotals ? (index) => <span className="flex flex-col gap-1 print:hidden">{depositGroups[index].map((one) => <span key={one.id} className="flex gap-2">{depositGroups[index].length > 1 && <span className="text-xs text-muted-foreground">{money(one.amount)}</span>}<button type="button" className="text-xs text-primary underline" onClick={() => { setEditingDeposit(one); setTimeout(() => document.getElementById(isFinanceTurnover(one) ? "finance-form" : "deposit-form")?.scrollIntoView({ behavior: "smooth", block: "center" }), 50); }}>Edit</button><button type="button" className="text-xs text-red-700 underline" onClick={async () => { const reason = await promptDialog("Why is this deposit being voided?", { required: true }); if (reason) void act({ action: "void-deposit", id: one.id, reason }); }}>Void</button></span>)}</span> : undefined} />
             </div>
 
             {(report.fidelityReceived.length > 0 || own) && (
@@ -258,10 +265,10 @@ export function ClerkReport({ kind, review = false, employeeId: fixedEmployee, d
               {fin ? <CashPosition report={report} giveToFinance={editable && data?.branch !== "all" && report.cash.remainingCashOnHand > 0
                 ? () => { setFinanceRequest((count) => count + 1); setTimeout(() => document.getElementById("finance-form")?.scrollIntoView({ behavior: "smooth", block: "center" }), 60); } : null} /> :
               <dl className="space-y-0.5">
-                <Cash label={report.cash.carries && !report.cash.openingMissing ? "Cash on hand at start (carried)" : "Cash Beg/Pending COH"} value={report.cash.cashBeg} color={tone.cashBeg} />
+                <Cash label={report.cash.carries ? "Cash on hand at start (carried)" : "Cash Beg/Pending COH"} value={report.cash.cashBeg} color={tone.cashBeg} />
                 {/* From December 1, 2026 the opening cash is carried from Finance-confirmed cash counts (lib/cash-position.ts). */}
                 {report.cash.carries && report.cash.carriedFrom.length > 0 && <p className="text-right text-[11px] text-muted-foreground">Carried from the cash count{report.cash.carriedFrom.length > 1 ? "s" : ""} {report.cash.carriedFrom.map((count) => `${count.branch} ${showDate(count.date)} ${money(count.amount)}`).join("; ")}</p>}
-                {report.cash.openingMissing && <p className="text-right text-[11px] font-semibold text-amber-700 dark:text-amber-400">No cash count confirmed yet for this branch: record your count on the Cash count tab. Until Finance confirms it, the typed Cash Beg is used.</p>}
+                {report.cash.openingMissing && <p className="text-right text-[11px] font-semibold text-amber-700 dark:text-amber-400">No cash count confirmed yet for this branch: record your count on the Cash count tab. Until Finance confirms one, the cash is carried from the day before, starting {showDate(CARRY_START)} with the Cash Beg typed that day.</p>}
                 {report.cash.cashBegEdit && <p className="text-right text-[11px] text-muted-foreground">Typed by {report.cash.cashBegEdit.updatedBy}: {report.cash.cashBegEdit.reason}</p>}
                 <Cash label="Sales Net" value={report.cash.salesNet} />
                 <Cash label="Collection Net" value={report.cash.collectionNet} />
@@ -687,7 +694,7 @@ function CashPosition({ report, giveToFinance }: { report: Report; giveToFinance
     <dl className="space-y-0.5">
       <div className="flex items-start justify-between gap-3 font-bold"><dt>Opening cash balance</dt><dd className={`w-28 shrink-0 px-1 text-right tabular-nums ${tone.cashBeg}`}>{money(cash.cashBeg)}</dd></div>
       {cash.carries && cash.carriedFrom.length > 0 && <p className="text-right text-[11px] text-muted-foreground">Carried from the cash count{cash.carriedFrom.length > 1 ? "s" : ""} {cash.carriedFrom.map((count) => `${count.branch} ${showDate(count.date)} ${money(count.amount)}`).join("; ")}</p>}
-      {cash.openingMissing && <p className="text-right text-[11px] font-semibold text-amber-700 dark:text-amber-400">No cash count confirmed yet for this branch: record your count on the Cash count tab. Until Finance confirms it, the typed opening balance is used.</p>}
+      {cash.openingMissing && <p className="text-right text-[11px] font-semibold text-amber-700 dark:text-amber-400">No cash count confirmed yet for this branch: record your count on the Cash count tab. Until Finance confirms one, the cash is carried from the day before, starting {showDate(CARRY_START)} with the opening balance typed that day.</p>}
       {cash.cashBegEdit && <p className="text-right text-[11px] text-muted-foreground">Typed by {cash.cashBegEdit.updatedBy}: {cash.cashBegEdit.reason}</p>}
 
       {head("Cash receipts")}
@@ -823,6 +830,11 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
   // Bank deposits as cash out, as the not-cash box was left unticked, so Non-cash transfers recorded did not move).
   const askCashOrNot = report.to >= CARRY_START;
   const looksNonCash = NON_CASH_TRANSFER.test(deposit.transferType);
+  // Non-cash typed by hand with no bank or e-wallet entries for the MAS (owner, December 3, 2026: PAÑARES, NIMFA marked her
+  // AUB deposits of the day's cash non-cash, BARRIENTOS, RUTCHELYN the MAS deposits for collections encoded as Cash, so
+  // the money stayed in their cash on hand): the entries are cash, so it is cash deposited.
+  const masKey = deposit.mas.trim().toLowerCase();
+  const noNonCashEntries = askCashOrNot && deposit.nonCash === true && !report.entries.some((entry) => !entry.cash && (!masKey || entry.person.trim().toLowerCase() === masKey));
   const [turnover, setTurnover] = useState(editingTurnover
     ? { date: editingTurnover.date, receivedBy: editingTurnover.bankAccount, amount: String(editingTurnover.amount), mas: editingTurnover.mas, remarks: editingTurnover.remarks }
     : { date: inPeriod, receivedBy: lastFinanceReceiver(), amount: "", mas: "", remarks: "" });
@@ -832,7 +844,8 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
   const [cashBeg, setCashBeg] = useState({ amount: report.cash.cashBegEdit ? String(report.cash.cashBegEdit.amount) : "", reason: report.cash.cashBegEdit?.reason ?? "" });
   const [notes, setNotes] = useState({ pendingCash: String(report.notes.pendingCash || ""), specificRemarks: report.notes.specificRemarks, pendingTransactions: report.notes.pendingTransactions, otherComments: report.notes.otherComments });
   // The cash held at the start of a day, counted for Finance to confirm (lib/cash-position.ts, from December 1, 2026).
-  const [count, setCount] = useState({ date: report.from >= CARRY_START ? report.from : CARRY_START, amount: "", denominations: "", note: "" });
+  // A count is the cash held now, at the start of today (owner, December 3, 2026): always today, whatever report is open.
+  const [count, setCount] = useState({ date: manilaToday(), amount: "", denominations: "", note: "" });
   const masNames = report.masSummary.rows.map((row) => row.name);
   // One form at a time, in tabs (owner, October 14, 2026: the side-by-side forms were messy). Editing opens its tab.
   const [section, setSection] = useState<RecordSection>(editingTurnover ? "finance" : editing ? "deposit" : editingFidelity ? "fidelity" : "expense");
@@ -866,7 +879,7 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
   return (
     <div className="rounded-xl border print:hidden">
       <div className="overflow-x-auto border-b px-2"><div className="flex min-w-max gap-1" role="tablist" aria-label="Record for this report">
-        {RECORD_SECTIONS.filter(([id]) => (id !== "cashBeg" || !report.cash.carries || report.cash.openingMissing) && (id !== "count" || report.to >= CARRY_START)).map(([id, label]) => [id, fin ? FIN_SECTION_LABELS[id] ?? label : label] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={section === id} onClick={() => setSection(id)}
+        {RECORD_SECTIONS.filter(([id]) => (id !== "cashBeg" || !report.cash.carries || (report.cash.openingMissing && report.from === CARRY_START)) && (id !== "count" || report.to >= CARRY_START)).map(([id, label]) => [id, fin ? FIN_SECTION_LABELS[id] ?? label : label] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={section === id} onClick={() => setSection(id)}
           className={`border-b-2 px-3 py-3 text-sm font-medium ${section === id ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>{label}</button>)}
       </div></div>
       <div className="p-4">
@@ -916,6 +929,7 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
             <legend className="mb-1 font-medium">What is it? *</legend>
             <label className="flex items-start gap-2"><input type="radio" name="deposit-kind" className="mt-1" checked={deposit.nonCash === true} onChange={() => setDeposit({ ...deposit, nonCash: true })} /><span><strong>Non-cash transfer</strong> (GCash, bank transfer, online payment received): no cash out; counted in Non-cash transfers recorded.{looksNonCash && deposit.nonCash === null && <span className="ml-1 text-amber-700 dark:text-amber-400">Likely, from the type of transfer.</span>}</span></label>
             <label className="flex items-start gap-2"><input type="radio" name="deposit-kind" className="mt-1" checked={deposit.nonCash === false} onChange={() => setDeposit({ ...deposit, nonCash: false })} /><span><strong>Cash deposited to the bank</strong>: cash out of the cash on hand (Bank deposits).</span></label>
+            {noNonCashEntries && <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">This report has no bank or e-wallet entries{masKey ? ` for ${deposit.mas.trim()}` : ""}: they were encoded as Cash, so the cash on hand counts this money. If it was paid into the bank for those entries, or it is cash you deposited, choose Cash deposited to the bank (or correct the entries&apos; payment method).</p>}
           </fieldset>}
         </div>
         <div className="flex gap-2">
@@ -961,16 +975,16 @@ function RecordPanel({ report, cashCounts, act, saved, saving, editing, onEditDo
       {/* The cash held at the start of a day (owner, November 24, 2026): Finance confirms it, then the report carries from it. */}
       {section === "count" && <form id="count-form" className="space-y-4" onSubmit={async (event) => {
         event.preventDefault();
-        if (await act({ action: "add-cash-count", date: count.date, amount: Number(count.amount), denominations: count.denominations, note: count.note })) setCount((current) => ({ ...current, amount: "", denominations: "", note: "" }));
+        if (await act({ action: "add-cash-count", date: manilaToday(), amount: Number(count.amount), denominations: count.denominations, note: count.note })) setCount((current) => ({ ...current, amount: "", denominations: "", note: "" }));
       }}>
-        <FormTitle title="Record a cash count" note={`Count the cash you hold for ${report.branch} before the day's transactions, and record it. Once Finance confirms it (Remittances → Cash counts), every report from that day starts with the cash carried from it. Record the first one on ${showDate(CARRY_START)}, and again whenever the cash is counted.`} />
+        <FormTitle title="Record a cash count" note={`Count the cash you hold for ${report.branch} now, before today's transactions, and record it: it is always for today (${showDate(manilaToday())}), never for a day already past, and never the cash you are about to remit for an earlier day. Once Finance confirms it (Remittances → Cash counts), every report from today starts with the cash carried from it. Until then the cash is carried from the day before.`} />
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Start of day"><Input type="date" min={CARRY_START} value={count.date} onChange={(event) => setCount({ ...count, date: event.target.value })} /></Field>
+          <Field label="Start of day"><Input type="date" value={manilaToday()} readOnly disabled /></Field>
           <Field label="Cash counted"><Input type="number" min="0" step="0.01" placeholder="0.00" value={count.amount} onChange={(event) => setCount({ ...count, amount: event.target.value })} /></Field>
           <Field label="By denomination (optional)"><Input value={count.denominations} onChange={(event) => setCount({ ...count, denominations: event.target.value })} placeholder="e.g. 1000x3, 500x1, 20x2, 0.50x1" /></Field>
           <Field label="Note"><Input value={count.note} onChange={(event) => setCount({ ...count, note: event.target.value })} placeholder="e.g. counted with the branch head" /></Field>
         </div>
-        <Button type="submit" size="sm" disabled={saving || count.amount === "" || count.date < CARRY_START}>Record cash count</Button>
+        <Button type="submit" size="sm" disabled={saving || count.amount === "" || manilaToday() < CARRY_START}>Record cash count</Button>
         {cashCounts.length > 0 && <div className="overflow-x-auto rounded-md border"><table className="w-full text-xs">
           <thead className="bg-muted/50 text-left"><tr>{["Start of", "Branch", "Counted", "Status", "Finance"].map((heading) => <th key={heading} className="p-2">{heading}</th>)}</tr></thead>
           <tbody>{cashCounts.map((item) => <tr key={item.id} className="border-t"><td className="p-2">{showDate(item.date)}</td><td className="p-2">{item.branch}</td><td className="p-2">{money(item.amount)}</td>
