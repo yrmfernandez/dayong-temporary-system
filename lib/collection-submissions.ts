@@ -514,6 +514,58 @@ export async function reviewableCollectionSubmission(user: SessionUser, id: stri
 }
 
 /**
+ * The clerk corrects the months paid (and a flexible program's amount) of members in a MAS batch during review and saves
+ * them to the batch (owner, December 3, 2026: "in collections review, allow clerk to edit the months paid and save, so that
+ * when they mark remitted it is already correct"). Only while it is Submitted: Mark remitted records the handover's
+ * expected amount from the batch, so it must be right before. Each changed member is worked out again with the same rules
+ * as the MAS's submit (batchEntry, as of its OR date), so months, NOP, amount and incentive follow; the others stay as
+ * submitted. `changes`: by member and program, as on the form. `openedCount`: the members the clerk's copy had. Record
+ * Corrections keeps the before and after with the reason.
+ */
+export async function editCollectionSubmissionMonths(user: SessionUser, id: string, changes: unknown, openedCount?: unknown, reason = "") {
+  const [row] = await getDb().select().from(submissions).where(eq(submissions.submission_id, text(id)));
+  if (!row) throw new Error("The MAS submission was not found.");
+  const scope = await reviewBranches(user);
+  if (scope && !scope.includes(row.branch_id)) throw new Error("This MAS submission belongs to a branch you are not assigned to.");
+  if (row.status !== "Submitted") throw new Error(row.status === "Remitted" ? "This batch is already marked remitted: correct the months on the form when you save it." : row.status === "Saved" ? "This MAS submission was already saved." : "This MAS submission was rejected.");
+  const grew = await submissionGrewProblem(row.submission_id, openedCount);
+  if (grew) throw new Error(grew.replace(" Nothing was saved.", " Nothing was changed."));
+  if (!Array.isArray(changes) || !changes.length) throw new Error("Nothing to save.");
+  const entries = entriesOf(row);
+  const wanted = new Map<string, { months: number; amount: number | null }>();
+  for (const change of changes as Array<Record<string, unknown>>) {
+    const entry = entries.find((item) => item.memberId === text(change?.memberId) && item.programId === text(change?.programId));
+    if (!entry) continue;
+    const months = Number(change?.months);
+    if (!Number.isInteger(months) || months < 1) throw new Error(`${entry.memberName}: the months paid must be a whole number of at least 1.`);
+    const amount = change?.amount == null || change.amount === "" ? null : roundMoney(Number(change.amount));
+    if (amount !== null && !(amount > 0)) throw new Error(`${entry.memberName}: enter the amount paid.`);
+    const same = months === entry.months && (amount === null || amount === roundMoney(entry.amount));
+    if (!same) wanted.set(entry.enrollmentId, { months, amount });
+  }
+  if (!wanted.size) throw new Error("The months paid are already as on the form: nothing changed.");
+  const context = await collectorContext({ employeeId: row.mas_employee_id }, row.collected_by === "Collector" ? "Collector" : "MAS", row.member_mas_employee_id);
+  const data = await loadAccountData({ enrollmentIds: [...wanted.keys()] });
+  const orc = row.collected_by === "Collector" && row.orc === true && row.dto !== true, dto = row.collected_by === "Collector" && row.dto === true;
+  const changed: Array<{ member: string; before: string; after: string }> = [];
+  const next = entries.map((entry) => {
+    const change = wanted.get(entry.enrollmentId);
+    if (!change) return entry;
+    const worked = batchEntry(context, data, { enrollmentId: entry.enrollmentId, months: change.months, amount: change.amount, waiver: entry.waiver }, entry.orDate, orc, row.auto_submitted === true, dto).entry;
+    changed.push({ member: `${entry.memberName} (${entry.programName})`, before: `${entry.months} month(s) ${entry.monthFrom}–${entry.monthTo}, ${entry.amount}`, after: `${worked.months} month(s) ${worked.monthFrom}–${worked.monthTo}, ${worked.amount}` });
+    return worked;
+  });
+  const totalAmount = roundMoney(next.reduce((sum, entry) => sum + entry.amount, 0)), totalIncentive = roundMoney(next.reduce((sum, entry) => sum + entry.incentive, 0));
+  const updated = await inTransaction(async () => currentDb().update(submissions).set({ entries: next, total_amount: totalAmount, total_incentive: totalIncentive })
+    .where(and(eq(submissions.submission_id, row.submission_id), eq(submissions.status, "Submitted"), eq(submissions.entry_count, row.entry_count))).returning({ id: submissions.submission_id }));
+  if (!updated.length) throw new Error("This MAS submission was just changed, marked remitted, saved or rejected by someone else. Open it again from Submitted by MAS.");
+  await recordCorrection("Collections submission months", row.submission_id, text(reason) || "Months paid corrected on review",
+    { totalAmount: row.total_amount, totalIncentive: row.total_incentive, members: changed.map((item) => `${item.member}: ${item.before}`) },
+    { totalAmount, totalIncentive, members: changed.map((item) => `${item.member}: ${item.after}`) }).catch(() => {});
+  return { id: row.submission_id, mas: row.mas, changed, totalAmount, totalIncentive, toRemit: roundMoney(totalAmount - totalIncentive) };
+}
+
+/**
  * The clerk marks a submitted batch remitted the moment the MAS hands the cash over. `handover`: "" records a new
  * clearing now unless the MAS was already cleared for Collections today (then AlreadyClearedError asks which it is);
  * "same" links today's latest clearing (the same cash); "new" records a new clearing for a second handover today.

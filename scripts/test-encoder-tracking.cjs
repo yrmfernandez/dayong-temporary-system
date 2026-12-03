@@ -6684,6 +6684,54 @@ test('a member\'s Collector is an assignment: it lists their members, goes one b
   assert.deepEqual(seen(await directory(collector)), ['ENR-2', 'ENR-3']);
 });
 
+test('the clerk saves the months paid to a MAS batch on review, so Mark remitted expects the corrected amount (December 3, 2026)', async () => {
+  const as = (user) => {
+    const h = harness(user);
+    h.rows.Branches = [[], ['BR-1', 'BR-1', '', '', '', '', '', '', '', '', '', '', 'active']];
+    h.rows.Employees = [[], ['DPE-0001', 'Col One', 'BR-1', 'Collector', 'active'], ['DPE-0002', 'Mas Two', 'BR-1', 'MAS', 'active'], ['DPE-0003', 'Clerk Three', 'BR-1', 'Entry Clerk', 'active']];
+    h.rows['Employee Branches'] = [[], ['EBA-1', 'DPE-0001', 'BR-1'], ['EBA-2', 'DPE-0002', 'BR-1'], ['EBA-3', 'DPE-0003', 'BR-1']];
+    h.rows.Programs = [[], ['DP-1', 'CODE', 'Program', 350, 'active', '', '', '', '', '', 'No', 0, 0]];
+    h.rows['Program Incentives'] = [[], ['INC-1', 'DP-1', 'MAS', 1, 12, 'percentage', 0, 50], ['INC-2', 'DP-1', 'Collector', 1, 12, 'percentage', 0, 20]];
+    h.rows['Remittance Methods'] = [[], ['PMT-CASH', 'Cash', true, false, 'active']];
+    return h;
+  };
+  const collector = as({ userId: 'USR-C', employeeId: 'DPE-0001', name: 'Col One', roleNames: ['Collector'], permissions: {} });
+  const clerk = as({ userId: 'USR-K', employeeId: 'DPE-0003', name: 'Clerk Three', roleNames: ['Entry Clerk'], permissions: {} });
+  await seedSaleLinks([['DP-1', 'Program']], ['DPE-0001', 'Col One']);
+  await seed('employees', [{ employee_id: 'DPE-0002', full_name: 'Mas Two' }]);
+  const today = collector.load('lib/remittance-deadline.ts').manilaNow().date;
+  const doi = new Date(Date.parse(`${today}T00:00:00Z`) - 3 * 86400000).toISOString().slice(0, 10);
+  await seed('members', [{ member_id: 'MEM-1', member_number: 'PH-1', surname: 'Santos', first_name: 'Ana' }]);
+  await seed('member_programs', [{ enrollment_id: 'ENR-1', member_id: 'MEM-1', member_number: 'PH-1', program_id: 'DP-1', doi, branch: 'BR-1', mas: 'Mas Two', status: 'Active', collector_employee_id: 'DPE-0001' }]);
+  const call = async (h, method, body) => {
+    const route = h.load('app/api/collection-submissions/route.ts');
+    const response = await route[method](new Request(`http://localhost/api/collection-submissions${method === 'GET' ? '?view=review' : ''}`, method === 'GET' ? {} : { method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }));
+    return { status: response.status, body: await response.json() };
+  };
+  assert.equal((await call(collector, 'POST', { entries: [{ enrollmentId: 'ENR-1', months: 1, amount: null, waiver: false }], collectedBy: 'Collector' })).status, 201);
+  let [batch] = (await call(clerk, 'GET')).body.submissions;
+  const one = batch.entries[0];
+  assert.equal(one.months, 1);
+  const months = (count, entryCount = 1) => call(clerk, 'PATCH', { action: 'months', id: batch.id, entryCount, entries: [{ memberId: 'MEM-1', programId: 'DP-1', months: count, amount: null }] });
+  assert.match((await months(1)).body.message, /already as on the form/);
+  assert.match((await months(0)).body.message, /whole number of at least 1/);
+  assert.match((await months(2, 0)).body.message, /added 1 more member.*Nothing was changed/);
+  // The MAS paid 2 months: saved to the batch, worked out again (months, NOP, amount, incentive).
+  const saved = await months(2);
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  [batch] = (await call(clerk, 'GET')).body.submissions;
+  const two = batch.entries[0];
+  assert.deepEqual([two.months, two.nopFrom, two.nopTo, two.amount, two.incentive], [2, one.nopFrom, one.nopFrom + 1, one.amount * 2, one.incentive * 2]);
+  assert.deepEqual([batch.totalAmount, batch.totalIncentive], [one.amount * 2, one.incentive * 2]);
+  assert.equal(saved.body.toRemit, (one.amount - one.incentive) * 2);
+  assert.match(saved.body.message, /months paid saved for 1 member/);
+  assert.equal((await query("select count(*)::int as n from record_corrections where module = 'Collections submission months'"))[0].n, 1);
+  // Mark remitted expects the corrected amount; after it the months are corrected on the form when saving.
+  assert.equal((await call(clerk, 'PATCH', { action: 'remit', id: batch.id })).status, 200);
+  assert.equal((await query('select amount::float8 as amount from clearings'))[0].amount, (one.amount - one.incentive) * 2);
+  assert.match((await months(3)).body.message, /already marked remitted/);
+});
+
 test('a Collector batch of assigned members goes through the clerk: marked remitted, saved, the payment stays with its MAS and the Collector accounts for the cash (November 6, 2026)', async () => {
   const as = (user) => {
     const h = harness(user);

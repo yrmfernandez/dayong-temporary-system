@@ -34,6 +34,13 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Save months to batch on Collections review (2026-12-03)
+
+- **Asked:** "in collections review, allow clerk to edit the months paid and save, so that when they mark remitted it is already correct".
+- **Done:** on the review banner of a MAS batch not yet marked remitted, **Save months to batch** sends the months paid on the form (and a flexible program's amount) per member and program; [collection-submissions.ts](../lib/collection-submissions.ts) `editCollectionSubmissionMonths` works out each changed member again with `batchEntry` (the MAS's submit rules, as of its OR date) and saves the batch's entries and totals (refused once marked remitted, when the MAS added members after it was opened, or when nothing changed; Record Corrections keeps before and after). Mark remitted then expects the corrected amount ([mas-handover.ts](../lib/mas-handover.ts) reads the batch totals). `PATCH /api/collection-submissions` `action: "months"`. Test added. No migration.
+- **In progress:** none.
+- **To do:** commit and push; try it in a browser.
+
 ### Confirmed cash counts in Cash Transactions; audit needs any confirmed count; duplicate Finance turnover asked; cash deposit for bank entries warned (2026-12-03)
 
 - **Asked:** "how to find the summary of cash approved in cash counts? can it be put in cash transactions?" (the cash counts themselves); "fix barrientos report, and ambasing why negative in december 3"; "in remittance the system expected 0? for abesia but in her record cash on hand is 11k"; the audit refused a clerk with a confirmed count ("even the clerk have approved cash count").

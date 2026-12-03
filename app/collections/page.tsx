@@ -1319,6 +1319,29 @@ export default function CollectionsPage() {
     setSubmissionRevision((value) => value + 1);
   }
 
+  /**
+   * Saves the months paid on the form (and a flexible program's amount) to the MAS batch under review, before Mark
+   * remitted (owner, December 3, 2026), so the handover expects the right amount. Only while it is not marked remitted.
+   */
+  const [savingMonths, setSavingMonths] = useState(false);
+  async function saveSubmissionMonths() {
+    if (!reviewing || reviewing.clearingId) return;
+    const entries = collections.filter((entry) => entry.memberId && entry.programId && entry.nopFrom !== null && entry.nopTo !== null).map((entry) => ({
+      memberId: entry.memberId, programId: entry.programId, months: (entry.nopTo ?? 0) - (entry.nopFrom ?? 0) + 1,
+      amount: programs.find((program) => program.id === entry.programId)?.flexible ? entry.amountCollected : null,
+    }));
+    if (!entries.length) { setSaveMessage("No member on the form has its months set."); return; }
+    setSavingMonths(true);
+    try {
+      const response = await fetch("/api/collection-submissions", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "months", id: reviewing.id, entries, entryCount: reviewing.entryCount }) });
+      const result = await response.json();
+      if (!response.ok || !result.success) { setSubmissionError(""); setSaveMessage(result.message || "Unable to save the months."); return; }
+      setSubmissionError(""); setSaveMessage(result.message);
+      setSubmissionRevision((value) => value + 1);
+    } catch { setSaveMessage("Not saved: no connection to the server. Try again."); }
+    finally { setSavingMonths(false); }
+  }
+
   /** Rejects a MAS batch that should not be saved at all; mistakes are corrected on the form instead. */
   async function rejectSubmission(submission: CollectionSubmissionSummary) {
     const reason = (await promptDialog(`Why reject ${submission.mas}'s batch? Only for one that should not be saved (for example the cash was not remitted); fix mistakes with Review instead. ${submission.mas} sees the reason and can submit those members again.`, { required: true }))?.trim();
@@ -1376,7 +1399,10 @@ export default function CollectionsPage() {
       {reviewing && (
         <div className="flex flex-col gap-2 rounded-xl border border-primary/30 bg-primary/5 p-4 text-sm sm:flex-row sm:items-center sm:justify-between">
           <p>Reviewing a submission from {reviewing.mas} ({reviewing.branch}). Pick their handover in From Clearing (save only once the cash is received), type each OR number, and correct anything wrong here: Collected by (MAS, Collector or DTO), whose members, ORC, months, amount, Waiver, or remove a member. Only the MAS stays. The MAS cannot change it.</p>
-          <Button type="button" variant="outline" size="sm" onClick={resetForm}>Stop reviewing</Button>
+          <div className="flex shrink-0 flex-wrap gap-2">
+            {!reviewing.clearingId && <Button type="button" size="sm" disabled={savingMonths} onClick={() => void saveSubmissionMonths()} title="Saves the months paid on the form to the batch, so Mark remitted expects the right amount. The OR numbers and the rest are saved with the batch later.">{savingMonths ? "Saving..." : "Save months to batch"}</Button>}
+            <Button type="button" variant="outline" size="sm" onClick={resetForm}>Stop reviewing</Button>
+          </div>
         </div>
       )}
       {returnedEdit && (

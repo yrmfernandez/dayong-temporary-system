@@ -3,7 +3,7 @@ import { canAccessPath } from "@/lib/access-control";
 import { userWithPageAccess } from "@/lib/auth-server";
 import { AlreadyClearedError } from "@/lib/clearing";
 import { withEncoder } from "@/lib/encoder-context";
-import { closeCollectionSubmissionAsSaved, listCollectionsForReview, listMyCollectionSubmissions, markCollectionSubmissionRemitted, markRejectionsSeen, myCollectionAccounts, myCollectionDraft, rejectCollectionSubmission, saveCollectionDraft, submitCollections } from "@/lib/collection-submissions";
+import { closeCollectionSubmissionAsSaved, editCollectionSubmissionMonths, listCollectionsForReview, listMyCollectionSubmissions, markCollectionSubmissionRemitted, markRejectionsSeen, myCollectionAccounts, myCollectionDraft, rejectCollectionSubmission, saveCollectionDraft, submitCollections } from "@/lib/collection-submissions";
 
 const noStore = { "Cache-Control": "private, no-store" };
 const failure = (error: unknown, fallback: string, status = 400) => Response.json({ success: false, message: error instanceof Error ? error.message : fallback }, { status });
@@ -88,6 +88,12 @@ export const PATCH = withEncoder(async (request: Request) => {
       // Or encoded another way (on another account, other NOPs): the clerk names those collections, with the reason (November 23, 2026).
       const done = await closeCollectionSubmissionAsSaved(user, String(body.id ?? ""), { collectionIds: body.collectionIds, reason: body.reason });
       return Response.json({ success: true, ...done, message: `${done.mas}'s batch ${done.id} closed: its members were already saved (${done.collectionIds.join(", ")}).${done.clearingRemoved ? " Its clearing line, with nothing encoded under it, was removed from Clearing." : ""}` });
+    }
+    // Months paid corrected on review and saved to the batch before Mark remitted (owner, December 3, 2026).
+    if (body.action === "months") {
+      const done = await editCollectionSubmissionMonths(user, String(body.id ?? ""), body.entries, body.entryCount, String(body.reason ?? ""));
+      const peso = (value: number) => value.toLocaleString("en-PH", { style: "currency", currency: "PHP" });
+      return Response.json({ success: true, ...done, message: `${done.mas}'s batch ${done.id}: months paid saved for ${done.changed.length} member${done.changed.length === 1 ? "" : "s"}. To remit now ${peso(done.toRemit)}; Mark remitted expects this.` });
     }
     if (body.action === "remit") {
       if (!canAccessPath(user, "/clearing")) return noAccess("Clearing");
