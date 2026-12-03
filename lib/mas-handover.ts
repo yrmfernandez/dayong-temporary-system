@@ -243,7 +243,18 @@ export async function settleHandover(input: { clearingId: string; kind: "New Sal
     if (variance) await currentDb().execute(sql`update turnover_variances set note = left(concat_ws(' | ', note, ${named}::text), 2000) where variance_id = ${variance.id}`);
     await currentDb().execute(sql`update clearings set handover_note = concat_ws(' | ', nullif(handover_note, ''), ${named}::text) where clearing_id = ${row.clearing_id}`);
   }
-  if (handoverBatchMethod(lines).cash) {
+  if (!handoverBatchMethod(lines).cash) {
+    // A handover paid all by bank or e-wallet (owner, December 3, 2026: "why some bank transfer remittance method is not
+    // recorded in bank deposits"): its batches are saved by that method and make no record of their own under a handover,
+    // so each line is recorded now as the batches' non-cash record (no handover link: the entries are already non-cash, so
+    // nothing comes off the cash), by MAS like any batch record (lib/clerk-cash.ts recordBatchTransfer).
+    const { recordBatchTransfer } = await import("@/lib/clerk-cash");
+    const [batches] = rowsOf<{ collections: string[] | null; sales: string[] | null }>(await currentDb().execute(sql`select
+      (select array_agg(distinct collection_batch_id) from collections where clearing_id = ${row.clearing_id} and lower(coalesce(status, '')) = 'posted') as collections,
+      (select array_agg(sale_id order by sale_id) from sales where clearing_id = ${row.clearing_id}) as sales`));
+    const collectionIds = batches?.collections ?? [], saleIds = batches?.sales ?? [];
+    for (const line of lines) await recordBatchTransfer({ kind: collectionIds.length ? "Collections" : "New Sales", branch: input.branch, mas: input.mas, method: line.method, reference: line.reference, amount: line.amount, entryIds: [...collectionIds, ...saleIds] });
+  } else {
     const clerk = getEncoder();
     for (const line of lines.filter((item) => !item.cash)) {
       // Non-cash, linked to the handover (owner, December 2, 2026): bank / e-wallet received with the batches, out of the

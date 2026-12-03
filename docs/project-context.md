@@ -34,6 +34,14 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Bank-only handovers and batches off a handover recorded in Bank Deposits (2026-12-03)
+
+- **Asked:** "check report, why some bank transfer remittance method is not recorded in bank deposits and cash remitted to finance section".
+- **Found (production, read-only, from Dec 1):** 12 bank or GCash batches with no Bank Deposits record. A batch saved under a Mark remitted handover makes no record of its own; the handover recorded its bank lines only when it was a cash handover with GCash or bank lines, so 8 handovers paid all by bank or GCash had none (BARRIENTOS ×3, CABALLERO ×3, ABESIA, GARCIA). BARRIENTOS's ALACRE, ANNIE batch CBT-20261203062239-ZZK3 left its handover when it was returned and its Date Remitted changed, and a returned-batch edit makes no record. AMBASING's PUYA 722.40 has its record (DEP-20261203051455-RBW0, made non-cash earlier). BARRIENTOS voided two herself as WRONG INPUT (DEP-20261201100300-02MS DAYANAP 440, DEP-20261202025550-SG39 BARRERA GCash 264, whose handover says 300).
+- **Done:** [mas-handover.ts](../lib/mas-handover.ts) `settleHandover`: a handover paid all by bank or e-wallet records each line, when its last batch is saved, as the batches' non-cash record (`recordBatchTransfer`, by MAS, no handover link since the entries are already non-cash). [batch-edit.ts](../lib/batch-edit.ts) `saveReturnedBatch`: a bank or e-wallet batch that leaves its handover gets its own record unless one already names it. Test added. [fix-bank-handover-records-20261203.mts](../scripts/fix-bank-handover-records-20261203.mts) records the 8 handovers' lines and ZZK3's 210 (9 records, non-cash, no cash change); dry run checked. No migration.
+- **In progress:** none.
+- **To do:** the owner runs the script with --apply (blocked for Claude); decide whether BARRIENTOS's two voided records are restored; commit and push.
+
 ### Finance sees every Entry Clerk's remittances (2026-12-03)
 
 - **Asked:** "finance role, their remittances section they are treated as entry clerk, means they can't see all remittances".

@@ -3842,7 +3842,7 @@ test('money in a handover for entries still to be encoded counts once: pending c
   await assert.rejects(() => sys(() => pendingCash.editPendingCash(second.id, { masEmployeeId: 'MAS-1', masName: 'Maria', amount: 50 }, by)), /taken off the over TOV-1/);
 
   // Before: pending cash recorded while the handover is open is left out of its over when the last batch closes it.
-  await seed('employees', [{ employee_id: 'MAS-3', full_name: 'Ana' }]);
+  await seed('employees', [{ employee_id: 'MAS-3', full_name: 'Ana' }, { employee_id: 'DPE-7', full_name: 'Clerk' }]);
   await seedAccount({ enrollment: 'ENR-9', member: 'MEM-9', memberNumber: 'PH-9', branch: 'AGDAO', mas: 'Ana' });
   await query("insert into clearings (clearing_id, branch, employee_id, employee_name, cleared_at, cleared_date, amount, status, covers, handover_lines) values ('CLR-2', 'AGDAO', 'MAS-3', 'Ana', '2026-12-03T02:00:00.000Z', '2026-12-03', 900, 'Open', 'Collections', $1)", [JSON.stringify([{ method: 'Cash', cash: true, amount: 900, reference: '' }])]);
   const early = await sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-3', masName: 'Ana', amount: 250, kind: 'Collections', date: '2026-12-03' }, clerk, '2026-12-03'));
@@ -3856,6 +3856,17 @@ test('money in a handover for entries still to be encoded counts once: pending c
   const [recorded] = await query("select difference::float8 as difference, note from turnover_variances where variance_id = $1", [settled.variance.id]);
   assert.match(recorded.note, new RegExp(`Pending cash ${early.id} recorded: −₱250\\.00`));
   await assert.rejects(() => sys(() => pendingCash.voidPendingCash(early.id, 'by mistake', by)), /taken off the over/);
+
+  // A handover paid all by bank: its batches make no record of their own, so closing it records each line as their
+  // non-cash record, with no handover link (nothing comes off the cash) (December 3, 2026).
+  await query("insert into clearings (clearing_id, branch, employee_id, employee_name, cleared_at, cleared_date, amount, status, covers, handover_lines) values ('CLR-3', 'AGDAO', 'MAS-3', 'Ana', '2026-12-03T03:00:00.000Z', '2026-12-03', 700, 'Open', 'Collections', $1)", [JSON.stringify([{ method: 'Bank Transfer', cash: false, amount: 700, reference: '777' }])]);
+  await seed('members', [{ member_id: 'MEM-10', member_number: 'PH-10', surname: 'Cruz', first_name: 'Ben' }]);
+  await seed('member_programs', [{ enrollment_id: 'ENR-10', member_id: 'MEM-10', member_number: 'PH-10', program_id: 'DP-1', branch: 'AGDAO', mas: 'Ana', status: 'Active' }]);
+  await seed('collections', [{ collection_id: 'COL-10', collection_batch_id: 'CBT-10', enrollment_id: 'ENR-10', member_id: 'MEM-10', member_number: 'PH-10', program_id: 'DP-1', status: 'Posted', clearing_id: 'CLR-3', remittance_amount: 700, amount_collected: 700, remittance_method: 'Bank Transfer' }]);
+  await (await asClerk.load('lib/encoder-context.ts').withEncoder(async () => Response.json(await asClerk.load('lib/db.ts').inTransaction(() => asClerk.load('lib/mas-handover.ts').settleHandover({ clearingId: 'CLR-3', kind: 'Collections', entryIds: ['COL-10'], batchTotal: 700, branch: 'AGDAO', mas: 'Ana', accountableEmployeeId: 'MAS-3', dateRemitted: '2026-12-03' }))))(request({}))).json();
+  const records = await query("select amount::float8 as amount, non_cash, handover_clearing_id, transfer_type, mas, remarks from bank_deposits where remarks like '%CBT-10%'");
+  assert.deepEqual(records.map((item) => [item.amount, item.non_cash, item.handover_clearing_id, item.transfer_type, item.mas]), [[700, true, null, 'Bank Transfer', 'Ana']]);
+  assert.match(records[0].remarks, /^Ref 777 · Collections CBT-10/);
 });
 
 test('pending cash per MAS: in the cash on hand until encoded, in parts or with new cash; the count holds it; closed rest leaves (owner, December 2, 2026)', async () => {

@@ -365,6 +365,22 @@ export async function saveReturnedBatch(input: BatchEditInput, by: By) {
     }
     if (batch.kind === "New Sale") await saveSales(tx, kept as typeof batch.sales, changes, { calendar, dateRemitted, dateRemittedReason, method: method.name, penalty, penaltyNote, fidelity, paidColumns, encodedOn, today, branchId: branch?.id ?? "", corrections, mas: newMas, branch: movedBranch?.name ?? null });
     else await saveCollections(tx, kept as typeof batch.collections, changes, { calendar, dateRemitted, dateRemittedReason, method: method.name, reference: text(input.paymentReference), collectedBy: text(input.collectedBy), added, addedIds, first: batch.collections[0], orc: input.orc, penalty, penaltyNote, fidelity, paidColumns, encodedOn, today, branchId: branch?.id ?? "", corrections });
+    // Off its handover now, paid by bank or e-wallet (owner, December 3, 2026: BARRIENTOS, RUTCHELYN's ALACRE batch left
+    // its handover with a new Date Remitted and was never in Bank Deposits): its own non-cash record, unless one already
+    // names the batch (the handover's, lib/mas-handover.ts settleHandover).
+    if (first.clearing_id && !method.isCash) {
+      const batchId = "collection_batch_id" in first ? text(first.collection_batch_id) : text(first.sale_id);
+      const ids = batch.kind === "New Sale" ? (kept as typeof batch.sales).map((row) => row.sale_id) : [...kept.map(idOf), ...addedIds];
+      const result = await tx.execute(sql`select
+          (select count(*) from ${batch.kind === "New Sale" ? sql`sales` : sql`collections`} where ${batch.kind === "New Sale" ? sql`sale_id` : sql`collection_id`} in (${sql.join(ids.map((id) => sql`${id}`), sql`, `)}) and clearing_id is not null)::int as still,
+          (select coalesce(sum(coalesce(remittance_amount, 0) + coalesce(fidelity_amount, 0) + coalesce(penalty_amount, 0)), 0) from ${batch.kind === "New Sale" ? sql`sales` : sql`collections`} where ${batch.kind === "New Sale" ? sql`sale_id` : sql`collection_id`} in (${sql.join(ids.map((id) => sql`${id}`), sql`, `)}))::float8 as amount,
+          (select count(*) from bank_deposits where coalesce(status, '') <> 'Voided' and remarks like ${`%${batchId}%`})::int as recorded`);
+      const [state] = (Array.isArray(result) ? result : (result as { rows?: unknown[] }).rows ?? []) as Array<{ still: number; amount: number; recorded: number }>;
+      if (state && !Number(state.still) && !Number(state.recorded) && Number(state.amount) > 0) {
+        const { recordBatchTransfer } = await import("@/lib/clerk-cash");
+        await recordBatchTransfer({ kind: batch.kind === "New Sale" ? "New Sales" : "Collections", branch: branchName, mas: accountableName, method: method.name, reference: text(input.paymentReference), amount: Number(state.amount), entryIds: batch.kind === "New Sale" ? ids : [batchId] });
+      }
+    }
   });
   // The saved batch stands even if the correction log cannot be written; the Audit Log has every change as well.
   for (const change of corrections) await recordCorrection(change.module, change.id, reason, change.before, change.after).catch(() => {});
