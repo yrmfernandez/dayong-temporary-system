@@ -1011,7 +1011,7 @@ export default function CollectionsPage() {
 
     // Cash needs no photo (owner, October 16, 2026): it was counted at Clearing and goes straight to approval.
     // A Returned batch keeps its receipt photos; only a collection added to it needs one.
-    if (!receiptPhotos.length && !isCashPayment && (!returnedEdit || collections.some((entry) => !entry.savedId))) {
+    if (!receiptPhotos.length && !isCashPayment && !isSalaryDeduction(paymentMethod) && (!returnedEdit || collections.some((entry) => !entry.savedId))) {
       setSaveMessage(returnedEdit ? "Add a receipt photo for the collections you added." : "Add at least one receipt photo for this batch.");
       return;
     }
@@ -2159,7 +2159,7 @@ export default function CollectionsPage() {
 
               {/* RECEIPT PHOTOS: at least one required, as many as needed (owner, October 14, 2026). */}
               {returnedEdit && <p className="text-xs text-muted-foreground">The batch keeps its receipt photos. Add one here only for collections you added or a receipt that changed; a new photo sends the batch back for approval.</p>}
-              <ReceiptPhotosPicker photos={receiptPhotos} onChange={setReceiptPhotos} kind="collection" optional={isCashPayment || (Boolean(returnedEdit) && collections.every((entry) => entry.savedId))} />
+              <ReceiptPhotosPicker photos={receiptPhotos} onChange={setReceiptPhotos} kind="collection" optional={isCashPayment || isSalaryDeduction(paymentMethod) || (Boolean(returnedEdit) && collections.every((entry) => entry.savedId))} />
 
               {showPreview && <div className="rounded-xl border border-primary/30 bg-primary/5 p-4"><p className="font-semibold">Review batch before saving</p><div className="mt-3 space-y-2">{collections.map((entry, index) => { const member = members.find((item) => item.id === entry.memberId); const program = programs.find((item) => item.id === entry.programId); const quote = quoteEntry(entry); return <div key={entry.id} className="rounded-lg border bg-background p-3 text-sm"><strong>Collection {index + 1}: {member ? getMemberFullName(member) : "No member"}</strong><p>{program?.name || "No program"} · {formatCurrency(Number(entry.amountCollected) || 0)}</p><p>{entry.monthFrom || "—"} to {entry.monthTo || "—"} · NOP {entry.nopFrom ?? "—"}–{entry.nopTo ?? "—"}</p><p>OR {entry.orNumber || "—"} · Calculated remittance {"remittance" in quote ? formatCurrency(quote.remittance) : "Pending"}</p></div>; })}</div><p className="mt-3 font-medium">Total amount collected: {formatCurrency(totalCollected)} · Total remittance: {totalDue === null ? "Pending" : formatCurrency(totalDue)}{penaltyAmount > 0 ? ` (incl. ${formatCurrency(penaltyAmount)} penalty: ${penaltyNote.trim() || "no note yet"})` : ""}</p>{(() => { const turnover = controlTotalDifference(enteredTotal, isCashPayment ? cashDue : totalDue, isCashPayment, isCashPayment && allowZeroCount); return turnover ? <p className="font-semibold text-amber-700">{isCashPayment ? "Cash counted" : "Turnover sheet"} {varianceLabel(turnover).toLowerCase()}: this batch saves and its slip goes to Discrepancy.</p> : null; })()}</div>}
             </CardContent>

@@ -7785,12 +7785,9 @@ test('Salary deduction: a DTO batch paid from the employee salary is not cash in
   assert.deepEqual([cash.collectionNet, cash.salaryDeduction, cash.nonCashNet, cash.totalCashIn - cash.cashBeg], [0, 350, 350, 0], 'not cash: out of the cash on hand, shown as salary deduction');
 
   // Finance approves the slip paid by salary deduction, not a cash slip.
-  // Like a bank or e-wallet batch, it goes for approval once its receipt photo is attached (the page attaches it after saving).
-  h.rows['Receipt Photos'] = [[], ['RPH-1', row.collection_id]];
-  await h.sync();
-  await h.load('lib/remittance-workflow.ts').submitReadyEntries([row.collection_id]);
+  // No receipt photo needed: Finance checks it against the payroll deduction, so it goes for approval when saved.
   const slip = await lastSlip();
-  assert.equal(slip.status, 'Pending Approval');
+  assert.equal(slip?.status, 'Pending Approval', 'sent for approval without a photo');
   const finance = { userId: 'U5', employeeId: 'DPE-0005', name: 'Fin Person', roleNames: ['Finance'], permissions: {} };
   h.setUser(finance);
   const remittances = h.load('app/api/remittances/route.ts');

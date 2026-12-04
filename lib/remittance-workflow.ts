@@ -1,4 +1,4 @@
-import { onlySalaryDeduction } from "@/lib/salary-deduction";
+import { isSalaryDeduction, onlySalaryDeduction } from "@/lib/salary-deduction";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { getDb, inTransaction, schema, type Queryable } from "@/lib/db";
@@ -253,7 +253,7 @@ async function readLedger(include: string[] = []) {
     remittance.penaltyAmount = Math.round(linked.reduce((sum, item) => sum + item.penalty, 0) * 100) / 100;
     remittance.penaltyNotes = linked.filter((item) => item.penalty > 0).map((item) => item.penaltyNote);
     remittance.photoIds = [...new Set(linked.flatMap((item) => item.photoIds?.length ? item.photoIds : [item.photoId]).filter(Boolean))];
-    remittance.missingPhotos = linked.filter((item) => !item.photoId && !item.cash).map((item) => item.id);
+    remittance.missingPhotos = linked.filter((item) => !item.photoId && !item.cash && !isSalaryDeduction(item.paymentMethod)).map((item) => item.id);
     remittance.clerkIds = [...new Set(linked.map((item) => item.encodedByEmployeeId).filter(Boolean))];
     remittance.clerkNames = [...new Set(linked.map((item) => item.encodedByName).filter(Boolean))];
   }
@@ -452,8 +452,9 @@ async function lockSlip(tx: Queryable, remittanceId: string) {
  * the clerk attaches them later in Today's Entries or My Entries.
  */
 function requirePhotos(items: CashCollection[]) {
-  // Cash was counted at Clearing; only bank and e-wallet payments need the photo of their slip or transfer.
-  const missing = items.filter((item) => !item.photoId && !item.cash).map((item) => item.id);
+  // Cash was counted at Clearing; only bank and e-wallet payments need the photo of their slip or transfer. A salary
+  // deduction is checked by Finance against the payroll deduction, so it needs none (owner, December 4, 2026).
+  const missing = items.filter((item) => !item.photoId && !item.cash && !isSalaryDeduction(item.paymentMethod)).map((item) => item.id);
   if (missing.length) throw new Error(`Attach the receipt photo${missing.length === 1 ? "" : "s"} before approval (My Entries): ${missing.join(", ")}.`);
 }
 
@@ -884,7 +885,7 @@ export async function submitReadyEntries(entryIds: string[]) {
   return runAsSystem(async () => {
     const ledger = await loadLedger();
     const wanted = new Set(entryIds);
-    const ready = (item: CashCollection) => item.remittanceStatus === "Outstanding" && !item.linkedRemittanceId && (item.cash || Boolean(item.photoId));
+    const ready = (item: CashCollection) => item.remittanceStatus === "Outstanding" && !item.linkedRemittanceId && (item.cash || Boolean(item.photoId) || isSalaryDeduction(item.paymentMethod));
     const groups: CashCollection[][] = [];
     const batches = new Set<string>();
     for (const item of ledger.collections.filter((entry) => wanted.has(entry.id))) {
