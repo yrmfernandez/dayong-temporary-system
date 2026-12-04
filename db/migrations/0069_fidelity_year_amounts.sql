@@ -1,0 +1,1 @@
+ALTER TABLE "fidelity" ADD COLUMN "year_amounts" jsonb;

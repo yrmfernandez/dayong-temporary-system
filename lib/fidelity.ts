@@ -46,6 +46,16 @@ async function encodersOf(slipIds:string[]){
 }
 /** A rejected slip went back to the clerk to fix: shown as Returned, as on the entries (owner, October 16, 2026). */
 const shownStatus=(status:string)=>status==="Rejected"?"Returned":status;
+/** year_amounts of the old-system opening balances, by Fidelity ID (empty before migration 0069). */
+async function openingYears(){
+ try{
+  const rows=await getDb().select({id:schema.fidelity.fidelity_id,years:schema.fidelity.year_amounts}).from(schema.fidelity).where(sql`${schema.fidelity.transaction_type} = ${OPENING_TYPE} and ${schema.fidelity.year_amounts} is not null`);
+  return new Map(rows.map(row=>[row.id,row.years as Record<string,number>]));
+ }catch(error){
+  if(/year_amounts|42703/.test(String((error as {code?:string})?.code??"")+String((error as Error)?.message??"")))return new Map<string,Record<string,number>>();
+  throw error;
+ }
+}
 export async function getFidelityData(employeeId:string,viewAll:boolean){
  const {remittances,claims}=await source();
  const slips=remittances.slice(1).filter(row=>text(row[0])&&text(row[13])&&amount(row[24])>0);
@@ -55,7 +65,9 @@ export async function getFidelityData(employeeId:string,viewAll:boolean){
   return{id:text(row[0]),masEmployeeId:text(row[13]),masName:text(row[2]),date:text(row[3]),status:shownStatus(text(row[4])),amount:amount(row[24]),type:"Contribution",direction:"in" as const,encodedBy:encoders.get(text(row[0]))||text(row[17])||slipEncoder,remarks:text(row[22]),branch:text(row[1])};
  });
  const withdrawals=claims.slice(1).filter(row=>text(row[0])&&PAID_OUT.has(text(row[5]).toLowerCase())).map(row=>({id:text(row[0]),masEmployeeId:text(row[1]),masName:text(row[2]),date:text(row[8]),status:text(row[9])||"Released",amount:amount(row[7]),type:text(row[5]),direction:"out" as const,encodedBy:text(row[13]),remarks:text(row[10]),branch:""}));
- const openings=claims.slice(1).filter(row=>text(row[0])&&ADDED_IN.has(text(row[5]).toLowerCase())).map(row=>({id:text(row[0]),masEmployeeId:text(row[1]),masName:text(row[2]),date:text(row[8]),status:"Approved",amount:amount(row[7]),type:text(row[5]).toLowerCase()===MANUAL_TYPE.toLowerCase()?MANUAL_TYPE:OPENING_TYPE,direction:"in" as const,encodedBy:text(row[13]),remarks:text(row[10]),branch:""}));
+ // The old sheet's years of each opening balance, for the Fidelity Bond summary (lib/fidelity-summary.ts, December 4, 2026).
+ const oldYears=await openingYears();
+ const openings=claims.slice(1).filter(row=>text(row[0])&&ADDED_IN.has(text(row[5]).toLowerCase())).map(row=>({id:text(row[0]),masEmployeeId:text(row[1]),masName:text(row[2]),date:text(row[8]),status:"Approved",amount:amount(row[7]),type:text(row[5]).toLowerCase()===MANUAL_TYPE.toLowerCase()?MANUAL_TYPE:OPENING_TYPE,direction:"in" as const,encodedBy:text(row[13]),remarks:text(row[10]),branch:"",yearAmounts:oldYears.get(text(row[0]))??null}));
  const transactions=[...contributions,...openings,...withdrawals].filter(item=>viewAll||item.masEmployeeId===employeeId).sort((a,b)=>b.date.localeCompare(a.date));
  const [employees,branchList]=await Promise.all([getEmployees(),getBranches()]);
  const branchName=new Map(branchList.map(branch=>[branch.id,branch.name]));

@@ -484,6 +484,13 @@
       "when": 1796348772369,
       "tag": "0068_deceased_full_payment",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1796351196326,
+      "tag": "0069_fidelity_year_amounts",
+      "breakpoints": true
     }
   ]
 }

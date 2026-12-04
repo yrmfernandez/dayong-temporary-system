@@ -12,11 +12,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatDate as showDate } from "@/lib/date-format";
 import { baseWithdrawalAmount } from "@/lib/fidelity-cap";
+import { fidelitySummary, UNSPLIT, yearColumns } from "@/lib/fidelity-summary";
 import { manilaToday } from "@/lib/manila-date";
 import { formatPeso } from "@/lib/money";
 
 type Account = { masEmployeeId: string; masName: string; employmentStatus: string; branch?: string; branches?: string[]; roles?: string[]; approved: number; pending: number; claimed: number; base: number; excess: number; remaining: number; separated: boolean };
-type Transaction = { id: string; masEmployeeId: string; masName: string; date: string; status: string; amount: number; type: string; direction: "in" | "out"; encodedBy: string; branch?: string; remarks?: string };
+type Transaction = { id: string; masEmployeeId: string; masName: string; date: string; status: string; amount: number; type: string; direction: "in" | "out"; encodedBy: string; branch?: string; remarks?: string; yearAmounts?: Record<string, number> | null };
 type Data = { canViewAll: boolean; canMonitor: boolean; canClaim: boolean; currentEmployeeId: string; currentName: string; cap: number; accounts: Account[]; transactions: Transaction[] };
 
 function useFidelity(scope: "all" | "me") {
@@ -342,6 +343,7 @@ export function FidelityMonitoring() {
           </div>
         </CardContent>
       </Card>
+      <YearSummary accounts={accounts} transactions={data.transactions} />
       <Card>
         <CardHeader><CardTitle>Fidelity history</CardTitle></CardHeader>
         <CardContent>
@@ -367,4 +369,73 @@ export function FidelityMonitoring() {
       </Card>
     </>}
   </section>;
+}
+
+/**
+ * Fidelity Bond summary by year (owner, December 4, 2026), in the old system's Fidelity Bond sheet format: the employees
+ * the filters show, their Fidelity by year, TOTAL, status, withdrawn and remaining (lib/fidelity-summary.ts). Every year
+ * counts; the history dates, type and status do not apply here.
+ */
+function YearSummary({ accounts, transactions }: { accounts: Account[]; transactions: Transaction[] }) {
+  const rows = useMemo(() => fidelitySummary(accounts, transactions), [accounts, transactions]);
+  const columns = yearColumns(rows, Number(manilaToday().slice(0, 4)));
+  const showUnsplit = rows.some((row) => row.unsplit !== 0);
+  const sum = (pick: (row: (typeof rows)[number]) => number) => Math.round(rows.reduce((total, row) => total + pick(row), 0) * 100) / 100;
+  const cell = (value: number) => value ? value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "";
+  function downloadCsv() {
+    const quote = (value: string | number) => { const text = String(value); return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text; };
+    const header = ["Marketing Acc. Staff", ...columns, ...(showUnsplit ? [UNSPLIT] : []), "TOTAL", "Status", "Withdrawn (Y/N)", "Withdrawn amount", "Remaining"];
+    const lines = [header, ...rows.map((row) => [row.masName, ...columns.map((column) => row.years[column] ?? ""), ...(showUnsplit ? [row.unsplit || ""] : []), row.total, row.status, row.withdrawnLabel || "N", row.withdrawn || "", row.remaining]),
+      ["TOTAL", ...columns.map((column) => sum((row) => row.years[column] ?? 0)), ...(showUnsplit ? [sum((row) => row.unsplit)] : []), sum((row) => row.total), "", "", sum((row) => row.withdrawn), sum((row) => row.remaining)]];
+    const blob = new Blob([`﻿${lines.map((line) => line.map(quote).join(",")).join("\r\n")}`], { type: "text/csv;charset=utf-8" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob); link.download = `fidelity-bond-summary-${manilaToday()}.csv`; link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+  const head = "border border-border/60 px-3 py-2 text-center text-xs font-bold italic";
+  const num = "border border-border/60 px-3 py-1.5 text-right tabular-nums";
+  return <Card>
+    <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+      <div><CardTitle>Fidelity Bond summary by year</CardTitle>
+        <p className="mt-1 text-xs text-muted-foreground">The employees shown by the filters above, every year (history dates do not apply). Approved Fidelity only; old-system balances by the years of the old Fidelity Bond sheet.</p></div>
+      <Button type="button" size="sm" variant="outline" onClick={downloadCsv} disabled={!rows.length}>CSV</Button>
+    </CardHeader>
+    <CardContent>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[960px] border-collapse text-sm">
+          <thead><tr>
+            <th className={`${head} text-left`}>Marketing Acc. Staff</th>
+            {columns.map((column) => <th key={column} className={head}>{column}</th>)}
+            {showUnsplit && <th className={head}>{UNSPLIT}</th>}
+            <th className={`${head} text-primary`}>TOTAL</th>
+            <th className={head}>Status</th>
+            <th className={head} colSpan={2}>Withdrawn<span className="block font-normal">(Y/N) if Y: Amount</span></th>
+            <th className={`${head} bg-foreground text-background`}>Remaining</th>
+          </tr></thead>
+          <tbody>
+            {rows.map((row) => <tr key={row.masEmployeeId}>
+              <td className="border border-border/60 px-3 py-1.5">{row.masName}</td>
+              {columns.map((column) => <td key={column} className={num}>{cell(row.years[column] ?? 0)}</td>)}
+              {showUnsplit && <td className={num}>{cell(row.unsplit)}</td>}
+              <td className={`${num} font-bold text-primary`}>{cell(row.total)}</td>
+              <td className="border border-border/60 px-3 py-1.5">{row.status}</td>
+              <td className="border border-border/60 px-3 py-1.5 text-center italic">{row.withdrawnLabel}</td>
+              <td className={num}>{cell(row.withdrawn)}</td>
+              <td className={`${num} font-semibold`}>{cell(row.remaining)}</td>
+            </tr>)}
+            {!rows.length && <tr><td colSpan={columns.length + (showUnsplit ? 7 : 6)} className="p-8 text-center text-muted-foreground">No Fidelity for the employees shown.</td></tr>}
+          </tbody>
+          {rows.length > 0 && <tfoot><tr className="font-bold">
+            <td className="border border-border/60 px-3 py-2">TOTAL ({rows.length})</td>
+            {columns.map((column) => <td key={column} className={num}>{cell(sum((row) => row.years[column] ?? 0))}</td>)}
+            {showUnsplit && <td className={num}>{cell(sum((row) => row.unsplit))}</td>}
+            <td className={`${num} text-primary`}>{cell(sum((row) => row.total))}</td>
+            <td className="border border-border/60" colSpan={2} />
+            <td className={num}>{cell(sum((row) => row.withdrawn))}</td>
+            <td className={num}>{cell(sum((row) => row.remaining))}</td>
+          </tr></tfoot>}
+        </table>
+      </div>
+    </CardContent>
+  </Card>;
 }

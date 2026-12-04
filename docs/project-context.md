@@ -34,6 +34,21 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Fidelity Bond summary by year (2026-12-04)
+
+- **Asked:** "add a section in fedility that display fedility in this format" (a picture of the old Fidelity Bond sheet: Marketing Acc. Staff, 2022-2023, 2024, 2025, 2026, TOTAL, Status, Withdrawn (Y/N) if Y: Amount, Remaining).
+- **Found:** the old-system balances were imported (2026-10-23) as one 2022-2026 total per employee; the years were not kept, but each opening balance's notes keep its sheet row and the file is still in legacy-data.
+- **Done:**
+  - Migration **0069**: `fidelity.year_amounts` (jsonb, last column so the Sheets-style reads of 'Fidelity'!A:O are unchanged).
+  - [fidelity-old-years-20261204.mts](../scripts/fidelity-old-years-20261204.mts): reads each opening balance's sheet row again and saves its years, only when they add up to the amount saved; nothing else changes. Dry run by default.
+  - [fidelity-summary.ts](../lib/fidelity-summary.ts): per employee, the years (old-system years plus this system's approved Fidelity by the year of its date), TOTAL, status, withdrawn with its percentage, remaining; an opening without years in Old system (years not kept). [fidelity.ts](../lib/fidelity.ts) sends each opening balance's years.
+  - [fidelity-views.tsx](../app/fidelity/fidelity-views.tsx): **Fidelity Bond summary by year** section, following the filters, with totals and CSV.
+  - [check-database.mjs](../scripts/check-database.mjs) checks 0069.
+- **Chosen without asking (owner may change):** approved Fidelity only (pending left out); the history date filters do not apply (every year); employees without Fidelity left out; a column for each year after 2026 as they come; Withdrawn shows the percentage when the payout was one (old sheet's 50%, or this system's base withdrawal by percent), else Y.
+- **Tested:** new test with the sheet's numbers (old years, this system's Fidelity by year, pending left out, years not kept shown apart, years not adding up not used, 2023 and before in 2022-2023, percentages, remaining, later-year columns). 390 of 391 tests pass (the date-dependent pending-cash test, failing before). Type check, lint and build pass; not tried in a browser.
+- **In progress:** none.
+- **To do:** `npm run prod -- npm run db:migrate` (0067 to 0069), `npm run prod -- node scripts/check-database.mjs`; run the years script dry run, then `--apply`; commit and push; open Fidelity and compare a few employees with the old sheet.
+
 ### Deceased Members: the full payment goes to the Entry Clerk's report (2026-12-04)
 
 - **Asked:** "if you look in deceased members page there is amount of full payment, it should be go to entry clerks report when they encode in deceased member page."

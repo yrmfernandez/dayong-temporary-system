@@ -1257,6 +1257,13 @@ export const fidelity = pgTable("fidelity", {
   status: text(),
   notes: text(),
   ...encoder(),
+  /**
+   * On an "Opening Balance (old system)" row: its amount by year as the old Fidelity Bond sheet had it, e.g.
+   * {"2022-2023": 930.7, "2024": 7989.7, "2025": 8331.6, "2026": 3985.1} (owner, December 4, 2026; the Fidelity Bond
+   * summary in lib/fidelity-summary.ts; filled by scripts/fidelity-old-years-20261204.mts). Last, so the Sheets-style
+   * reads of 'Fidelity'!A:O are unchanged.
+   */
+  year_amounts: jsonb().$type<Record<string, number>>(),
 }, (t) => [index("fidelity_employee_idx").on(t.mas_employee_id)]).enableRLS();
 
 export const commissions = pgTable("commissions", {

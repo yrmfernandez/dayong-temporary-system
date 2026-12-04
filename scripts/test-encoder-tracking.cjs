@@ -7723,6 +7723,37 @@ test('Incident Reports: an Entry Clerk reports incidents in their branch; Admini
   assert.equal((await route.POST(request(base))).status, 403);
 });
 
+test('Fidelity Bond summary by year: old-system years, this system by year, withdrawn with its percentage, remaining (December 4, 2026)', () => {
+  const { fidelitySummary, yearColumns, OLD_YEARS } = harness().load('lib/fidelity-summary.ts');
+  const accounts = [
+    { masEmployeeId: 'E1', masName: 'Alacre, Annie', employmentStatus: 'active' },
+    { masEmployeeId: 'E2', masName: 'Abenoja, Jessica', employmentStatus: 'active' },
+    { masEmployeeId: 'E3', masName: 'Alburo, Merafe', employmentStatus: 'resigned' },
+    { masEmployeeId: 'E4', masName: 'No Fidelity', employmentStatus: 'active' },
+  ];
+  const tx = (id, fields) => ({ masEmployeeId: id, status: 'Approved', direction: 'in', type: 'Contribution', date: '2026-11-10', remarks: '', ...fields });
+  const rows = fidelitySummary(accounts, [
+    tx('E1', { type: 'Opening Balance (old system)', date: '2026-09-30', amount: 16782.6, yearAmounts: { 2024: 1579, 2025: 7704.8, 2026: 7498.8 } }),
+    tx('E1', { type: 'Withdrawal (old system)', date: '2026-09-30', direction: 'out', status: 'Released', amount: 4333.9, remarks: 'Withdrawn in the old system (50%), sheet row 3.' }),
+    tx('E1', { amount: 100 }),
+    tx('E1', { amount: 50, status: 'Pending Approval' }),
+    tx('E1', { type: 'Manual Addition', date: '2027-01-05', amount: 20 }),
+    // An opening balance whose years were not saved, and one whose years do not add up: shown apart, not guessed.
+    tx('E2', { type: 'Opening Balance (old system)', date: '2026-09-30', amount: 21237.1 }),
+    tx('E3', { type: 'Opening Balance (old system)', date: '2026-09-30', amount: 4808.5, yearAmounts: { '2022-2023': 1327, 2024: 1920, 2025: 1497.1, 2026: 64.4 } }),
+    tx('E3', { type: 'Base Withdrawal', direction: 'out', status: 'Released', amount: 2346.55, remarks: '50% of ₱4,693.10' }),
+    tx('E3', { amount: 10, date: '2023-05-01' }),
+  ]);
+  assert.deepEqual(rows.map((row) => row.masName), ['Abenoja, Jessica', 'Alacre, Annie', 'Alburo, Merafe'], 'by name; nobody without Fidelity');
+  const [abenoja, alacre, alburo] = rows;
+  assert.deepEqual(alacre.years, { 2024: 1579, 2025: 7704.8, 2026: 7598.8, 2027: 20 }, "old-system years, then this system's approved Fidelity by its year; pending left out");
+  assert.deepEqual([alacre.total, alacre.withdrawnLabel, alacre.withdrawn, alacre.remaining, alacre.status], [16902.6, '50%', 4333.9, 12568.7, 'Active']);
+  assert.deepEqual([abenoja.years, abenoja.unsplit, abenoja.total, abenoja.withdrawnLabel, abenoja.remaining], [{}, 21237.1, 21237.1, '', 21237.1], 'years not kept: shown apart');
+  assert.deepEqual([alburo.years[OLD_YEARS], alburo.total, alburo.withdrawnLabel, alburo.remaining, alburo.status], [1337, 4818.5, '50%', 2471.95, 'Resigned'], '2023 and before go to 2022-2023');
+  assert.deepEqual(yearColumns(rows, 2026), ['2022-2023', '2024', '2025', '2026', '2027'], 'a column for each year up to the latest');
+  assert.deepEqual(fidelitySummary([accounts[0]], [tx('E1', { type: 'Opening Balance (old system)', amount: 100, yearAmounts: { 2024: 60 } })])[0].unsplit, 100, 'years that do not add up are not used');
+});
+
 test('Incident Reports is in the sidebar for Entry Clerks, Administrators, HR, Finance and IT, kept when their pages were configured before it (December 4, 2026)', () => {
   const { visibleNavigation } = harness().load('lib/navigation.ts');
   const permissions = { manageUsers: false, manageAttendance: false, viewAttendanceReports: false };
