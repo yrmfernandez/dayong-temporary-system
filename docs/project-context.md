@@ -34,6 +34,15 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Columnar for Entry Clerks (2026-12-04)
+
+- **Asked:** "lets add columnar section for entry clerk roles. What is seen here is, displayed by remittance date (can be in range). column is by mas, then member list, or #, or date, plan/program/ month of, nop, amount, %, inc, net, then after each mas is the fedility". **Owner chose:** New Sales and Collections on different tabs; Entry Clerks see everything in their branches; Administrators and Finance also have it.
+- **Done:** [columnar.ts](../lib/columnar.ts) (`columnarReport`, `columnarBranches`; at most 93 days), [columnar-rules.ts](../lib/columnar-rules.ts), [api/columnar](../app/api/columnar/route.ts), [page](../app/columnar/page.tsx) (tabs, remittance date range, branch, MAS, grouped table with Subtotal / Fidelity / Total remitted per MAS, grand total, PDF / CSV / Print with a summary by MAS). Entries now carry `monthOf` and `nop` ([todays-entries.ts](../lib/todays-entries.ts)). Access: `keepsColumnar`, `columnarEveryBranch` ([access-control.ts](../lib/access-control.ts)); sidebar (Entry Clerk and Administrator Reports, Finance Monitoring); Roles page catalog. No migration.
+- **Chosen without asking (owner may change):** Fidelity is the one handed in with the entries (not Fidelity slips handed in later); the date column is the OR / application date; DTO listed last; %, net and total remitted worked out (net = amount − incentive; total remitted = net + Fidelity).
+- **Tested:** route test (grouping, month of and NOP ranges, %, Fidelity and totals, MAS filter, range limit, clerk branches only, Administrators and Finance every branch, New Sales tab apart, MAS refused, sidebar). 395 of 396 tests pass (the date-dependent pending-cash test, failing before). Type check and lint pass; not tried in a browser.
+- **In progress:** none.
+- **To do:** commit and push (no migration); open it as an Entry Clerk on a day with remittances and compare with the paper columnar.
+
 ### Payroll links, Vendor Payables cancel/void, PDF / CSV / Print everywhere (2026-12-04)
 
 - **Asked:** "do 1 to 3" (suggested match, link shown on the payroll, list of Salary deduction Collections without a deduction); "in Vendor payables, add print. In action add cancel/void"; "in payroll add also print and pdf download"; "all page that have download update it to pdf, csv and print ... add something function to call it in the code".

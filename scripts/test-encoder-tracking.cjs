@@ -6299,6 +6299,55 @@ test('Vendor Payables: a bill without payment is cancelled; one with payments is
   assert.equal((await (await vendors.GET()).json()).canVoidPayments, true);
 });
 
+test('Columnar: entries by remittance date grouped by MAS with their Fidelity; Entry Clerks see their branches, Administrators and Finance every branch (December 4, 2026)', async () => {
+  const clerk = { userId: 'U2', employeeId: 'DPE-0002', name: 'Clerk One', roleNames: ['Entry Clerk'], permissions: {} };
+  const h = harness(clerk);
+  h.rows.Branches = [[], ['BR-1', 'Toril', '', '', '', '', '', '', '', '', '', '', 'active'], ['BR-2', 'Calinan', '', '', '', '', '', '', '', '', '', '', 'active']];
+  h.rows.Employees = [[], ['DPE-0002', 'Clerk One', 'Toril', 'Entry Clerk', 'active']];
+  await h.sync();
+  await seedAccount({ program: 'DP-1', programName: 'Plan One', basePay: 350, doi: '2026-01-15', branch: 'Toril', mas: 'Ana Mas', surname: 'SANTOS', firstName: 'ANA' });
+  const col = (id, fields) => ({ collection_id: id, collection_batch_id: 'CBT-1', enrollment_id: 'ENR-1', member_id: 'MEM-1', member_number: 'PH-1', program_id: 'DP-1', or_date: '2026-12-01', amount_collected: 350, remittance_amount: 315,
+    month_from: 'December 2026', month_to: 'December 2026', nop_from: 11, nop_to: 11, status: 'Posted', branch: 'Toril', mas: 'Ana Mas', accountable_name: 'Ana Mas', date_remitted: '2026-12-02', encoded_at: '2026-12-02T02:00:00Z', ...fields });
+  await seed('collections', [
+    col('C1', { or_number: '101 T', fidelity_amount: 50 }),
+    col('C2', { or_number: '102 T', amount_collected: 700, remittance_amount: 630, month_from: 'November 2026', nop_from: 9, nop_to: 10 }),
+    col('C3', { or_number: '103 T', mas: 'Ben Mas', accountable_name: 'Ben Mas', collection_batch_id: 'CBT-2' }),
+    col('C4', { or_number: '104 C', branch: 'Calinan', mas: 'Cal Mas', accountable_name: 'Cal Mas', collection_batch_id: 'CBT-3' }),
+    col('C5', { or_number: '105 T', date_remitted: '2026-11-20', collection_batch_id: 'CBT-4' }),
+  ]);
+  const route = h.load('app/api/columnar/route.ts');
+  const get = async (query) => (await route.GET(new Request(`http://localhost/api/columnar?${query}`))).json();
+
+  const mine = await get('kind=collections&from=2026-12-01&to=2026-12-03');
+  assert.equal(mine.success, true, mine.message);
+  assert.deepEqual([mine.everyBranch, mine.branches], [false, ['Toril']]);
+  assert.deepEqual(mine.groups.map((group) => group.mas), ['Ana Mas', 'Ben Mas'], 'by MAS; only the clerk branches; only remitted in the range');
+  const [ana] = mine.groups;
+  assert.deepEqual(ana.rows.map((row) => [row.orNumber, row.monthOf, row.nop, row.amount, row.percent, row.incentive, row.net]),
+    [['101 T', 'December 2026', '11', 350, 10, 35, 315], ['102 T', 'November 2026 to December 2026', '9 to 10', 700, 10, 70, 630]]);
+  assert.deepEqual([ana.fidelity, ana.totals.amount, ana.totals.incentive, ana.totals.net, ana.totals.remit], [50, 1050, 105, 945, 995], 'Fidelity after the MAS, total remitted = net + Fidelity');
+  assert.deepEqual([mine.totals.accounts, mine.totals.fidelity, mine.totals.remit], [3, 50, 1310]);
+  assert.deepEqual((await get('kind=collections&from=2026-12-01&to=2026-12-03&mas=Ben Mas')).groups.map((group) => group.mas), ['Ben Mas'], 'one MAS');
+  assert.match((await get('kind=collections&from=2026-12-01&to=2026-12-03&branch=Calinan')).message, /one of your branches/);
+  assert.match((await get('kind=collections&from=2026-01-01&to=2026-12-03')).message, /at most 93 days/);
+  assert.deepEqual((await get('kind=sales&from=2026-12-01&to=2026-12-03')).groups, [], 'New Sales on their own tab');
+
+  for (const role of [{ name: 'admin', roleNames: ['Administrator'], permissions: { manageUsers: true } }, { name: 'fin', roleNames: ['Finance'], permissions: {} }]) {
+    h.setUser({ userId: 'U9', employeeId: 'DPE-0009', ...role });
+    const all = await get('kind=collections&from=2026-12-01&to=2026-12-03');
+    assert.deepEqual([all.everyBranch, all.groups.map((group) => group.mas)], [true, ['Ana Mas', 'Ben Mas', 'Cal Mas']], `${role.roleNames[0]} sees every branch`);
+  }
+  h.setUser({ userId: 'U7', employeeId: 'DPE-0007', name: 'Mas', roleNames: ['MAS'], permissions: {} });
+  assert.equal((await route.GET(new Request('http://localhost/api/columnar'))).status, 403, 'a MAS has no Columnar');
+
+  const { visibleNavigation } = harness().load('lib/navigation.ts');
+  const permissions = { manageUsers: false, manageAttendance: false, viewAttendanceReports: false };
+  const has = (role, rolePages) => visibleNavigation(role, { roleNames: [role], permissions, rolePages }).some((section) => section.items.some((item) => item.href === '/columnar'));
+  for (const role of ['Entry Clerk', 'Administrator', 'Finance']) assert.ok(has(role), `${role} has the Columnar`);
+  assert.ok(has('Entry Clerk', { 'entry clerk': ['/new-sales'] }), 'kept with configured pages');
+  assert.ok(!has('MAS'));
+});
+
 test('export table: one description gives the same PDF, CSV and printable page (December 4, 2026)', () => {
   const { exportCsv, exportPdf, exportHtml, columnsOf, cellText } = harness().load('lib/export-table.ts');
   const table = {

@@ -87,6 +87,9 @@ export type DayEntry = {
   fidelityPaidBy: string; penaltyPaidBy: string; fidelityCash: boolean; penaltyCash: boolean;
   /** Why the approver returned it (rejected its remittance); blank unless Returned. */
   returnReason: string;
+  /** Month(s) covered and NOP(s), for the Columnar (December 4, 2026): a Collection's range; a New Sale's DOI month and NOP 1. */
+  monthOf?: string;
+  nop?: string;
 };
 
 /**
@@ -190,7 +193,7 @@ export async function getEntriesForRange(from: string, to: string, mode: TodayMo
       return entry({
         kind: "New Sale", id: text(row[0]), memberNumber: text(row[5]), memberName,
         program: programNames.get(text(row[21])) || text(row[21]), branch: text(row[2]), person: text(row[3]),
-        orNumber: text(row[29]), orDate, applicationNumber: text(row[28]), notes: text(row[27]),
+        orNumber: text(row[29]), orDate, applicationNumber: text(row[28]), notes: text(row[27]), monthOf: text(row[22]).slice(0, 7), nop: "1",
         amount, incentive: Math.max(0, round(amount - remittance)), forfeitedIncentive: number(row[43]), noIncentiveReason: reasonAt(row, saleNoIncentive),
         remittanceStatus: text(row[35]), remittanceId: text(row[36]), encodedBy: text(row[33]), encodedAt: manilaTime(text(row[34]) || text(row[1])),
         dateRemitted, recordedOn, encodedByEmployeeId: text(row[32]), remittanceAmount: remittance, fidelity: number(row[42]), penalty: number(row[38]),
@@ -223,7 +226,7 @@ export async function getEntriesForRange(from: string, to: string, mode: TodayMo
       return entry({
         kind: "Collection", id: text(row[0]), memberNumber: text(row[4]), memberName,
         program: programNames.get(text(row[5])) || text(row[5]), branch: text(row[6]), person: text(row[32]) === "DTO" || text(row[25]) === "DTO" ? "DTO" : text(row[31]) || text(row[7]), // a DTO payment shows DTO, not the clerk or MAS (owner, October 13, 2026)
-        orNumber: text(row[8]), orDate, applicationNumber: "", notes: "",
+        orNumber: text(row[8]), orDate, applicationNumber: "", notes: "", monthOf: months, nop,
         amount, incentive: Math.max(0, round(amount - remittance)), forfeitedIncentive: number(row[38]), noIncentiveReason: reasonAt(row, collectionNoIncentive), differentIncentive: differentAt(row), differentIncentiveLabel: differentText(row),
         remittanceStatus: text(row[28]), remittanceId: text(row[29]), encodedBy: text(row[23]), encodedAt: manilaTime(text(row[24]) || text(row[20])),
         dateRemitted, recordedOn, encodedByEmployeeId: text(row[22]), remittanceAmount: remittance, fidelity: number(row[37]), penalty: number(row[35]),

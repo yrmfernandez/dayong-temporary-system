@@ -21,8 +21,8 @@ const roleRoutes: Record<string, string[]> = {
   president: ["/", "/company-reports", "/admin-reports", "/mas-report", "/mam", "/soa", "/members", "/search-records", "/attendance-tracking", "/attendance", "/settings"],
   "hr officer": ["/", "/todays-entries", "/audit", "/dropouts", "/employees", "/branches", "/attendance", "/attendance-reviews", "/attendance-tracking", "/leave-requests", "/leave-approvals", "/incident-reports", "/settings"],
   hr: ["/", "/todays-entries", "/audit", "/dropouts", "/employees", "/branches", "/attendance", "/attendance-reviews", "/attendance-tracking", "/leave-requests", "/leave-approvals", "/incident-reports", "/settings"],
-  finance: ["/", "/audit", "/members", "/search-records", "/fully-paid", "/clearing", "/remittances", "/mam", "/programs", "/expenses", "/cash-transactions", "/vendor-payables", "/commissions", "/payroll", "/fidelity", "/history", "/inventory", "/deceased-members", "/incident-reports", "/attendance", "/attendance-tracking", "/leave-requests", "/settings"],
-  "entry clerk": ["/", "/todays-entries", "/clearing", "/my-entries", "/new-sales", "/members", "/search-records", "/dropouts", "/collections", "/remittances", "/attendance", "/leave-requests", "/reports", "/inventory", "/deceased-members", "/incident-reports", "/settings"],
+  finance: ["/", "/audit", "/members", "/search-records", "/fully-paid", "/clearing", "/remittances", "/mam", "/programs", "/expenses", "/cash-transactions", "/vendor-payables", "/commissions", "/payroll", "/fidelity", "/history", "/inventory", "/deceased-members", "/incident-reports", "/columnar", "/attendance", "/attendance-tracking", "/leave-requests", "/settings"],
+  "entry clerk": ["/", "/todays-entries", "/clearing", "/my-entries", "/new-sales", "/members", "/search-records", "/dropouts", "/collections", "/remittances", "/attendance", "/leave-requests", "/reports", "/columnar", "/inventory", "/deceased-members", "/incident-reports", "/settings"],
   // IT builds and runs the system: accounts, roles, configuration, and the audit trail.
   "it clerk": ["/", "/user-accounts", "/roles", "/employees", "/branches", "/programs", "/master-data", "/history", "/entry-corrections", "/member-corrections", "/dropouts", "/search-records", "/fully-paid", "/incident-reports", "/settings"],
   it: ["/", "/user-accounts", "/roles", "/employees", "/branches", "/programs", "/master-data", "/history", "/entry-corrections", "/member-corrections", "/dropouts", "/search-records", "/fully-paid", "/incident-reports", "/settings"],
@@ -85,6 +85,13 @@ export const canHandleIncidents = (context: Pick<AccessContext, "roleNames">) =>
   const name = normalizeRoleName(role);
   return isAdministratorRole(role) || isFinanceFamilyRole(role) || hrRoles.includes(name) || itRoles.includes(name);
 });
+/**
+ * Columnar (owner, December 4, 2026): New Sales and Collections by remittance date, grouped by MAS. Entry Clerks see
+ * every entry of their branches; Administrators and Finance roles every branch (lib/columnar.ts). These roles always have
+ * the page, even when their pages were configured in Roles before it existed.
+ */
+export const columnarEveryBranch = (context: Pick<AccessContext, "roleNames">) => context.roleNames.some((role) => isAdministratorRole(role) || isFinanceFamilyRole(role));
+export const keepsColumnar = (context: Pick<AccessContext, "roleNames">) => columnarEveryBranch(context) || context.roleNames.some((role) => normalizeRoleName(role) === "entry clerk");
 export const keepsIncidentReports = (context: Pick<AccessContext, "roleNames">) => canHandleIncidents(context) || context.roleNames.some((role) => normalizeRoleName(role) === "entry clerk");
 /** MAS-Officer, written "MAS-Officer" or "MAS Officer" (owner, November 16, 2026). */
 export const isMasOfficerRole = (role: string) => /^mas[\s-]+officer$/.test(normalizeRoleName(role));
@@ -180,6 +187,7 @@ export function canAccessPath(context: AccessContext, pathname: string): boolean
   if (routeMatches(pathname, "/inventory") && keepsInventory(context)) return true;
   if (routeMatches(pathname, "/deceased-members") && keepsDeceasedRecords(context)) return true;
   if (routeMatches(pathname, "/incident-reports") && keepsIncidentReports(context)) return true;
+  if (routeMatches(pathname, "/columnar") && keepsColumnar(context)) return true;
   const routes = accessibleRoutes(context);
   return routes.includes("*") || routes.some((route) => routeMatches(pathname, route));
 }

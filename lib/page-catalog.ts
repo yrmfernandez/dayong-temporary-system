@@ -21,6 +21,7 @@ export const pageCatalog: Array<{ group: string; pages: Array<{ href: string; la
   ] },
   { group: "Reports", pages: [
     { href: "/reports", label: "Reports (own encoding, daily to yearly)" },
+    { href: "/columnar", label: "Columnar (New Sales and Collections by remittance date, by MAS; Entry Clerks their branches, Administrators and Finance every branch)" },
     { href: "/company-reports", label: "Company Reports (every branch)" },
     { href: "/mas-report", label: "MAS Report (each MAS's New Sales and Collections in a branch; a MAS-Officer sees the branches they are officer of)" },
     { href: "/soa", label: "Statement of Account" },

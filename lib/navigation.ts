@@ -1,11 +1,11 @@
 import {
   Award, BadgeCheck, BarChart3, Building2, CalendarCheck, CalendarClock, ChartNoAxesColumnIncreasing, ClipboardCheck,
   ClipboardList, CreditCard, FilePen, UserRoundCog, FileWarning, Database, FilePlus2, FileSearch, FileText, HandCoins, History,
-  LayoutDashboard, Banknote, Boxes, Flower2, Megaphone, Siren, SearchCheck, UserMinus, Camera, PiggyBank, Receipt, ReceiptText, ScrollText, TriangleAlert, ShieldCheck, UserCog, Users, Wallet,
+  LayoutDashboard, Banknote, Boxes, Columns3, Flower2, Megaphone, Siren, SearchCheck, UserMinus, Camera, PiggyBank, Receipt, ReceiptText, ScrollText, TriangleAlert, ShieldCheck, UserCog, Users, Wallet,
   type LucideIcon,
 } from "lucide-react";
 
-import { canAccessPath, canMonitorFidelity, isAdministratorRole, isFinanceFamilyRole, keepsDeceasedRecords, keepsIncidentReports, keepsInventory, type AccessContext } from "@/lib/access-control";
+import { canAccessPath, canMonitorFidelity, isAdministratorRole, isFinanceFamilyRole, keepsColumnar, keepsDeceasedRecords, keepsIncidentReports, keepsInventory, type AccessContext } from "@/lib/access-control";
 
 export type NavItem = { name: string; href: string; icon: LucideIcon; children?: NavItem[] };
 export type NavSection = { title: string; items: NavItem[] };
@@ -76,6 +76,8 @@ const page = {
   deceased: { name: "Deceased Members", href: "/deceased-members", icon: Flower2 },
   // Entry Clerks report incidents in their branch office; Administrators, HR, Finance and IT handle them (owner, December 4, 2026; lib/incident-reports.ts).
   incidents: { name: "Incident Reports", href: "/incident-reports", icon: Siren },
+  // New Sales and Collections by remittance date, grouped by MAS, with each MAS's Fidelity (owner, December 4, 2026; lib/columnar.ts).
+  columnar: { name: "Columnar", href: "/columnar", icon: Columns3 },
 } satisfies Record<string, NavItem>;
 
 /** The pages a System Update step can open: every page once, by name (lib/system-updates.ts). */
@@ -99,7 +101,7 @@ const workspaces: Record<string, NavSection[]> = {
     { title: "Overview", items: [page.dashboard, page.todaysEntries, page.exceptions] },
     { title: "Operations", items: [page.clearing, page.newSales, page.masSales, page.collections, page.masCollections, page.myEntries, page.remittances, page.mam] },
     { title: "Finance", items: [page.cash, page.expenses, page.payables, page.commissions, page.payroll, page.fidelity] },
-    { title: "Reports", items: [page.reports, page.companyReports, page.masReport, page.soa, page.dailyAudit, page.userReports] },
+    { title: "Reports", items: [page.reports, page.columnar, page.companyReports, page.masReport, page.soa, page.dailyAudit, page.userReports] },
     { title: "People", items: [page.employees, page.attendanceReview, page.attendanceTracking, page.leaveApprovals] },
     { title: "Master Data", items: [page.members, page.searchRecords, page.dropouts, page.fullyPaid, page.deceased, page.programs, page.branches] },
     { title: "Administration", items: [page.userAccounts, page.roles, page.auditLog, page.entryCorrections, page.memberCorrections] },
@@ -118,7 +120,7 @@ const workspaces: Record<string, NavSection[]> = {
     { title: "Overview", items: [page.dashboard] },
     { title: "Cash", items: [page.clearing, page.remittances, page.cash] },
     { title: "Payables", items: [page.payroll, page.commissions, page.expenses, page.payables] },
-    { title: "Monitoring", items: [page.mam, page.fidelity, page.dailyAudit, page.attendanceTracking, page.auditLog] },
+    { title: "Monitoring", items: [page.mam, page.columnar, page.fidelity, page.dailyAudit, page.attendanceTracking, page.auditLog] },
     { title: "Directory", items: [page.members, page.searchRecords, page.fullyPaid, page.deceased, page.programs] },
     { title: "Inventory", items: [page.inventory] },
     { title: "Incidents", items: [page.incidents] },
@@ -128,7 +130,7 @@ const workspaces: Record<string, NavSection[]> = {
     { title: "Overview", items: [page.dashboard, page.todaysEntries] },
     { title: "Encoding", items: [page.clearing, page.newSales, page.collections, page.myEntries, page.remittances] },
     // Fidelity: everyone's, view only (owner, November 24, 2026); their own stays under My HR as My Fidelity.
-    { title: "Reports", items: [page.reports, page.fidelity] },
+    { title: "Reports", items: [page.reports, page.columnar, page.fidelity] },
     { title: "Members", items: [page.members, page.searchRecords, page.dropouts, page.deceased] },
     { title: "Inventory", items: [page.inventory] },
     { title: "Incidents", items: [page.incidents] },
@@ -227,7 +229,7 @@ export function visibleNavigation(role: string, access: AccessContext): NavSecti
   // My Notices always shows (November 28, 2026): every employee may open their own Notices to Explain (alwaysAllowed in
   // lib/access-control.ts), but roles whose pages were saved in Roles without it ticked (Entry Clerk, Finance, MAS and
   // most others on production) lost it from the sidebar.
-  const inRole = (href: string) => !configured || href === "/" || href === "/updates" || href === "/my-notices" || (href === "/inventory" && keepsInventory(access)) || (href === "/deceased-members" && keepsDeceasedRecords(access)) || (href === "/incident-reports" && keepsIncidentReports(access)) || configured.some((route) => routeMatches(href, route));
+  const inRole = (href: string) => !configured || href === "/" || href === "/updates" || href === "/my-notices" || (href === "/inventory" && keepsInventory(access)) || (href === "/deceased-members" && keepsDeceasedRecords(access)) || (href === "/incident-reports" && keepsIncidentReports(access)) || (href === "/columnar" && keepsColumnar(access)) || configured.some((route) => routeMatches(href, route));
   // Fidelity (everyone's) only for those who monitor it: for the rest, the Fidelity page every employee has by default
   // only opens My Fidelity, so a Fidelity item in their menu led there (November 24, 2026).
   const allowed = (item: NavItem) => canAccessPath(access, item.href) && inRole(item.href) && (item.href !== "/fidelity" || canMonitorFidelity(access));
