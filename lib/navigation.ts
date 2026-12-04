@@ -1,11 +1,11 @@
 import {
   Award, BadgeCheck, BarChart3, Building2, CalendarCheck, CalendarClock, ChartNoAxesColumnIncreasing, ClipboardCheck,
   ClipboardList, CreditCard, FilePen, UserRoundCog, FileWarning, Database, FilePlus2, FileSearch, FileText, HandCoins, History,
-  LayoutDashboard, Banknote, Boxes, Flower2, Megaphone, SearchCheck, UserMinus, Camera, PiggyBank, Receipt, ReceiptText, ScrollText, TriangleAlert, ShieldCheck, UserCog, Users, Wallet,
+  LayoutDashboard, Banknote, Boxes, Flower2, Megaphone, Siren, SearchCheck, UserMinus, Camera, PiggyBank, Receipt, ReceiptText, ScrollText, TriangleAlert, ShieldCheck, UserCog, Users, Wallet,
   type LucideIcon,
 } from "lucide-react";
 
-import { canAccessPath, canMonitorFidelity, isAdministratorRole, isFinanceFamilyRole, keepsDeceasedRecords, keepsInventory, type AccessContext } from "@/lib/access-control";
+import { canAccessPath, canMonitorFidelity, isAdministratorRole, isFinanceFamilyRole, keepsDeceasedRecords, keepsIncidentReports, keepsInventory, type AccessContext } from "@/lib/access-control";
 
 export type NavItem = { name: string; href: string; icon: LucideIcon; children?: NavItem[] };
 export type NavSection = { title: string; items: NavItem[] };
@@ -74,6 +74,8 @@ const page = {
   inventory: { name: "Inventory", href: "/inventory", icon: Boxes },
   // Entry Clerks encode deceased members; Administrators and Finance see every record (owner, November 26, 2026; lib/deceased-members.ts).
   deceased: { name: "Deceased Members", href: "/deceased-members", icon: Flower2 },
+  // Entry Clerks report incidents in their branch office; Administrators, HR, Finance and IT handle them (owner, December 4, 2026; lib/incident-reports.ts).
+  incidents: { name: "Incident Reports", href: "/incident-reports", icon: Siren },
 } satisfies Record<string, NavItem>;
 
 /** The pages a System Update step can open: every page once, by name (lib/system-updates.ts). */
@@ -102,6 +104,7 @@ const workspaces: Record<string, NavSection[]> = {
     { title: "Master Data", items: [page.members, page.searchRecords, page.dropouts, page.fullyPaid, page.deceased, page.programs, page.branches] },
     { title: "Administration", items: [page.userAccounts, page.roles, page.auditLog, page.entryCorrections, page.memberCorrections] },
     { title: "Inventory", items: [page.inventory] },
+    { title: "Incidents", items: [page.incidents] },
     myHr,
   ],
   executive: [
@@ -118,6 +121,7 @@ const workspaces: Record<string, NavSection[]> = {
     { title: "Monitoring", items: [page.mam, page.fidelity, page.dailyAudit, page.attendanceTracking, page.auditLog] },
     { title: "Directory", items: [page.members, page.searchRecords, page.fullyPaid, page.deceased, page.programs] },
     { title: "Inventory", items: [page.inventory] },
+    { title: "Incidents", items: [page.incidents] },
     myHr,
   ],
   "entry clerk": [
@@ -127,6 +131,7 @@ const workspaces: Record<string, NavSection[]> = {
     { title: "Reports", items: [page.reports, page.fidelity] },
     { title: "Members", items: [page.members, page.searchRecords, page.dropouts, page.deceased] },
     { title: "Inventory", items: [page.inventory] },
+    { title: "Incidents", items: [page.incidents] },
     { title: "Lookup", items: [page.programs, page.branches] },
     myHr,
   ],
@@ -134,6 +139,7 @@ const workspaces: Record<string, NavSection[]> = {
     { title: "Overview", items: [page.dashboard, page.todaysEntries] },
     { title: "People", items: [page.employees, page.attendanceReview, page.attendanceTracking, page.leaveApprovals] },
     { title: "Audit", items: [page.dailyAudit, page.dropouts] },
+    { title: "Incidents", items: [page.incidents] },
     { title: "Directory", items: [page.branches] },
     myHr,
   ],
@@ -144,6 +150,7 @@ const workspaces: Record<string, NavSection[]> = {
     { title: "Access Control", items: [page.userAccounts, page.roles, page.employees] },
     { title: "Configuration", items: [page.branches, page.programs, page.masterData] },
     { title: "Monitoring", items: [page.auditLog, page.entryCorrections, page.memberCorrections, page.dropouts, page.searchRecords, page.fullyPaid] },
+    { title: "Incidents", items: [page.incidents] },
     { ...myHr, items: myHr.items.filter((item) => item.href !== "/updates") },
   ],
   mas: [
@@ -220,7 +227,7 @@ export function visibleNavigation(role: string, access: AccessContext): NavSecti
   // My Notices always shows (November 28, 2026): every employee may open their own Notices to Explain (alwaysAllowed in
   // lib/access-control.ts), but roles whose pages were saved in Roles without it ticked (Entry Clerk, Finance, MAS and
   // most others on production) lost it from the sidebar.
-  const inRole = (href: string) => !configured || href === "/" || href === "/updates" || href === "/my-notices" || (href === "/inventory" && keepsInventory(access)) || (href === "/deceased-members" && keepsDeceasedRecords(access)) || configured.some((route) => routeMatches(href, route));
+  const inRole = (href: string) => !configured || href === "/" || href === "/updates" || href === "/my-notices" || (href === "/inventory" && keepsInventory(access)) || (href === "/deceased-members" && keepsDeceasedRecords(access)) || (href === "/incident-reports" && keepsIncidentReports(access)) || configured.some((route) => routeMatches(href, route));
   // Fidelity (everyone's) only for those who monitor it: for the rest, the Fidelity page every employee has by default
   // only opens My Fidelity, so a Fidelity item in their menu led there (November 24, 2026).
   const allowed = (item: NavItem) => canAccessPath(access, item.href) && inRole(item.href) && (item.href !== "/fidelity" || canMonitorFidelity(access));

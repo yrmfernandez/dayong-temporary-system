@@ -7542,6 +7542,136 @@ test('Deceased Members is in the sidebar for Administrators, Finance and Entry C
   assert.ok(!has('MAS'));
 });
 
+test('Incident Reports: an Entry Clerk reports incidents in their branch; Administrators, HR, Finance and IT move them Open, In progress, Resolved (December 4, 2026)', async () => {
+  await seed('branches', [{ branch_id: 'BR-1', branch_name_code: 'Toril' }, { branch_id: 'BR-2', branch_name_code: 'Calinan' }]);
+  await seed('employees', [
+    { employee_id: 'DPE-0002', full_name: 'Clerk One', primary_branch: 'Toril' }, { employee_id: 'DPE-0003', full_name: 'Clerk Two', primary_branch: 'Calinan' },
+    { employee_id: 'DPE-0004', full_name: 'Hr Person' }, { employee_id: 'DPE-0005', full_name: 'Fin Person' }, { employee_id: 'DPE-0006', full_name: 'It Person' },
+    { employee_id: 'DPE-0007', full_name: 'Mas Person' },
+  ]);
+  const clerk = { userId: 'U2', employeeId: 'DPE-0002', name: 'Clerk One', roleNames: ['Entry Clerk'], permissions: {} };
+  const other = { userId: 'U3', employeeId: 'DPE-0003', name: 'Clerk Two', roleNames: ['Entry Clerk'], permissions: {} };
+  const hr = { userId: 'U4', employeeId: 'DPE-0004', name: 'Hr Person', roleNames: ['HR Officer'], permissions: {} };
+  const finance = { userId: 'U5', employeeId: 'DPE-0005', name: 'Fin Person', roleNames: ['Finance'], permissions: {} };
+  const it = { userId: 'U6', employeeId: 'DPE-0006', name: 'It Person', roleNames: ['IT Clerk'], permissions: {} };
+  const mas = { userId: 'U7', employeeId: 'DPE-0007', name: 'Mas Person', roleNames: ['MAS'], permissions: {} };
+  const h = harness(clerk);
+  const route = h.load('app/api/incident-reports/route.ts');
+  const fileRoute = h.load('app/api/incident-reports/files/route.ts');
+  const get = async (query = '') => (await route.GET(new Request(`http://localhost/api/incident-reports${query}`))).json();
+  const post = async (body) => (await route.POST(request(body))).json();
+  const patch = async (body) => (await route.PATCH(request(body))).json();
+  const attach = async (reportId, name, type, content) => {
+    const form = new FormData(); form.append('reportId', reportId); form.append('file', new File([content], name, { type }));
+    return (await fileRoute.POST(new Request('http://localhost/api/incident-reports/files', { method: 'POST', body: form }))).json();
+  };
+  const counts = async (user) => (await h.load('lib/notifications.ts').getNotificationCounts(user))['/incident-reports'] ?? 0;
+
+  const mine = await get();
+  assert.deepEqual([mine.view, mine.canHandle, mine.branches, mine.reports], ['mine', false, ['Toril'], []]);
+  const base = { category: 'Broken or damaged equipment', severity: 'Major', title: 'Aircon not cooling', occurredOn: '2026-12-03', occurredTime: '09:30', description: 'The aircon in the office stopped cooling this morning.' };
+  assert.match((await post({ ...base, category: '' })).message, /kind of incident/);
+  assert.match((await post({ ...base, category: 'Other' })).message, /Type what kind/);
+  assert.match((await post({ ...base, severity: 'Huge' })).message, /Minor, Major or Urgent/);
+  assert.match((await post({ ...base, title: 'AC' })).message, /short title/);
+  assert.match((await post({ ...base, occurredOn: '2999-01-01' })).message, /after today/);
+  assert.match((await post({ ...base, occurredTime: '25:00' })).message, /valid time/);
+  assert.match((await post({ ...base, description: 'Broken' })).message, /what happened/);
+  assert.match((await post({ ...base, branch: 'Calinan' })).message, /one of your branches/, 'only their own branches');
+  const sent = await post({ ...base, location: 'Counter', estimatedCost: '3,500', peopleInvolved: 'Clerk One' });
+  assert.equal(sent.success, true, sent.message);
+  const report = sent.report;
+  assert.deepEqual([report.branch, report.progress, report.severity, report.estimatedCost, report.location, report.unseenUpdate], ['Toril', 'Open', 'Major', 3500, 'Counter', false], 'primary branch by default, Open');
+  const typed = await post({ ...base, category: 'Other', categoryOther: 'Rats in the storage', severity: 'Minor', title: 'Rats in storage room' });
+  assert.equal(typed.report.categoryOther, 'Rats in the storage');
+
+  const photo = await attach(report.id, 'aircon.jpg', 'image/jpeg', 'JPG bytes');
+  assert.equal(photo.success, true, photo.message);
+  assert.match((await attach(report.id, 'run.exe', 'application/x-msdownload', 'MZ')).message, /cannot be attached/);
+  const edited = await patch({ action: 'update', id: report.id, ...base, severity: 'Urgent' });
+  assert.equal(edited.report.severity, 'Urgent', 'Open: the clerk changes the details');
+
+  h.setUser(other);
+  assert.deepEqual((await get()).reports, [], 'another clerk sees only their own');
+  assert.match((await patch({ action: 'update', id: report.id, ...base })).message, /Only the clerk who filed/);
+  assert.match((await patch({ action: 'note', id: report.id, note: 'Hello' })).message, /Only the clerk who filed/);
+  assert.equal((await fileRoute.GET(new Request(`http://localhost/api/incident-reports/files?id=${photo.report.files[0].id}`))).status, 404, 'nor opens their files');
+  assert.equal((await route.PATCH(request({ action: 'start', id: report.id }))).status, 403, 'a clerk does not move a report');
+
+  for (const handler of [hr, finance, it]) {
+    h.setUser(handler);
+    const all = await get();
+    assert.deepEqual([all.view, all.canHandle, all.reports.length], ['all', true, 2], `${handler.roleNames[0]} sees every report`);
+    assert.equal(await counts(handler), 2, `${handler.roleNames[0]}: two reports still Open in the sidebar`);
+  }
+  const opened = await fileRoute.GET(new Request(`http://localhost/api/incident-reports/files?id=${photo.report.files[0].id}`));
+  assert.equal(await opened.text(), 'JPG bytes', 'a handler opens the files');
+  assert.match((await patch({ action: 'update', id: report.id, ...base })).message, /Only the clerk who filed/, 'a handler does not change the details');
+
+  h.setUser(hr);
+  const started = await patch({ action: 'start', id: report.id, note: 'Technician coming Friday' });
+  assert.equal(started.success, true, started.message);
+  assert.deepEqual([started.report.progress, started.report.handledBy, started.report.notes.map((note) => [note.progressTo, note.body, note.byHandler])], ['In progress', 'Hr Person', [['In progress', 'Technician coming Friday', true]]]);
+  assert.match((await patch({ action: 'start', id: report.id })).message, /already in progress/);
+  assert.equal(await counts(hr), 1, 'a started report no longer counts as Open');
+
+  h.setUser(clerk);
+  assert.equal(await counts(clerk), 1, 'the clerk sees one report updated');
+  assert.equal((await get()).reports.find((item) => item.id === report.id).unseenUpdate, true);
+  assert.equal((await patch({ action: 'seen', id: report.id })).success, true);
+  assert.equal(await counts(clerk), 0, 'opened: seen');
+  assert.match((await patch({ action: 'update', id: report.id, ...base })).message, /already in progress/, 'details stay once started');
+  assert.match((await patch({ action: 'remove', id: report.id, reason: 'Mistake' })).message, /already in progress/);
+  assert.match((await patch({ action: 'note', id: report.id, note: '' })).message, /Type the note/);
+  const followUp = await patch({ action: 'note', id: report.id, note: 'Still warm today' });
+  assert.deepEqual(followUp.report.notes.map((note) => [note.body, note.byHandler]).at(-1), ['Still warm today', false]);
+  assert.equal(await counts(clerk), 0, "the clerk's own note is no update for them");
+
+  h.setUser(it);
+  const receipt = await attach(report.id, 'repair-receipt.pdf', 'application/pdf', 'PDF bytes');
+  assert.equal(receipt.report.files.length, 2, 'a handler attaches a file too');
+  assert.match((await patch({ action: 'resolve', id: report.id, note: '' })).message, /what was done/);
+  const resolved = await patch({ action: 'resolve', id: report.id, note: 'Compressor replaced' });
+  assert.deepEqual([resolved.report.progress, resolved.report.resolution, resolved.report.handledBy], ['Resolved', 'Compressor replaced', 'It Person']);
+  assert.match((await patch({ action: 'reopen', id: report.id })).message, /reason/);
+  const reopened = await patch({ action: 'reopen', id: report.id, note: 'Clerk says still warm' });
+  assert.deepEqual([reopened.report.progress, reopened.report.resolution], ['In progress', '']);
+  assert.match((await patch({ action: 'reopen', id: report.id, note: 'again' })).message, /Only a resolved report/);
+  assert.equal((await patch({ action: 'resolve', id: typed.report.id, note: 'Pest control came' })).report.progress, 'Resolved', 'an Open report is resolved directly');
+
+  h.setUser(clerk);
+  assert.equal(await counts(clerk), 2, 'both reports updated by handlers');
+  const clerkFiles = (await get()).reports.find((item) => item.id === report.id).files;
+  const itsReceipt = clerkFiles.find((file) => file.name === 'repair-receipt.pdf');
+  assert.match((await (await fileRoute.DELETE(request({ id: itsReceipt.id }))).json()).message, /whoever attached/, 'only whoever attached a file removes it');
+  assert.equal((await (await fileRoute.DELETE(request({ id: photo.report.files[0].id }))).json()).report.files.length, 1);
+  assert.equal(globalThis.dayongTestStorage.size, 2, 'the stored file stays');
+  const third = await post({ ...base, title: 'Filed twice by mistake' });
+  assert.match((await patch({ action: 'remove', id: third.report.id, reason: '' })).message, /why/);
+  assert.equal((await patch({ action: 'remove', id: third.report.id, reason: 'Filed twice' })).report.status, 'Removed');
+  assert.equal((await get()).reports.length, 2, 'removed reports are hidden by default');
+  assert.equal((await get('?removed=1')).reports.length, 3);
+  h.setUser(finance);
+  assert.match((await patch({ action: 'start', id: third.report.id })).message, /removed by the clerk/);
+  h.setUser(clerk);
+  assert.equal((await patch({ action: 'restore', id: third.report.id })).report.status, 'Active');
+
+  h.setUser(mas);
+  assert.equal((await route.GET(new Request('http://localhost/api/incident-reports'))).status, 403, 'a MAS has no Incident Reports');
+  assert.equal((await route.POST(request(base))).status, 403);
+});
+
+test('Incident Reports is in the sidebar for Entry Clerks, Administrators, HR, Finance and IT, kept when their pages were configured before it (December 4, 2026)', () => {
+  const { visibleNavigation } = harness().load('lib/navigation.ts');
+  const permissions = { manageUsers: false, manageAttendance: false, viewAttendanceReports: false };
+  const has = (role, rolePages) => visibleNavigation(role, { roleNames: [role], permissions, rolePages }).some((section) => section.items.some((item) => item.href === '/incident-reports'));
+  for (const role of ['Administrator', 'Finance', 'Finance-Auditor', 'Entry Clerk', 'HR Officer', 'IT Clerk']) assert.ok(has(role), `${role} has Incident Reports`);
+  assert.ok(has('Entry Clerk', { 'entry clerk': ['/new-sales'] }), 'kept with configured pages');
+  assert.ok(has('HR Officer', { 'hr officer': ['/employees'] }));
+  assert.ok(!has('MAS'));
+  assert.ok(!has('CEO'));
+});
+
 test('Inventory has its own sidebar section for Administrators, Finance and Entry Clerks, kept when their pages were configured before it (November 26, 2026)', () => {
   const { visibleNavigation } = harness().load('lib/navigation.ts');
   const permissions = { manageUsers: false, manageAttendance: false, viewAttendanceReports: false };

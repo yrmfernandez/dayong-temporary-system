@@ -1,6 +1,6 @@
 import { sql, type SQL } from "drizzle-orm";
 
-import { canAccessPath, canCorrectEntriesFor, canOverseeDeceased, hasRole, hrRoles } from "@/lib/access-control";
+import { canAccessPath, canCorrectEntriesFor, canHandleIncidents, canOverseeDeceased, hasRole, hrRoles } from "@/lib/access-control";
 
 import type { SessionUser } from "@/lib/auth";
 import { systemAbsencesWaiting } from "@/lib/auto-absence";
@@ -27,6 +27,8 @@ import { manilaToday } from "@/lib/manila-date";
  *   /dropouts           approvers (Administrators, HR, IT): dropout requests waiting; clerks: their branches' requests rejected in the last 2 days
  *   /employees          administrators: employees' explanations on Notices to Explain not yet marked reviewed
  *   /deceased-members   Administrators and Finance: records waiting for confirmation (not their own); clerks: their own records rejected
+ *   /incident-reports   Administrators, HR, Finance and IT: reports still Open (nobody started on them); clerks: their own reports a
+ *                       handler changed or wrote on since they last opened them
  */
 export type NotificationCounts = Record<string, number>;
 
@@ -73,6 +75,12 @@ export async function getNotificationCounts(user: SessionUser): Promise<Notifica
   if (can("/deceased-members") && me) tasks.push(["/deceased-members", canOverseeDeceased(user)
     ? countOf(sql`select count(*)::int as count from deceased_claims where status = 'Active' and review_status = 'Pending' and employee_id <> ${me}`)
     : countOf(sql`select count(*)::int as count from deceased_claims where status = 'Active' and review_status = 'Rejected' and employee_id = ${me}`)]);
+
+  // Incident Reports (December 4, 2026): Open reports for handlers; for clerks, their reports updated since they opened them.
+  if (can("/incident-reports") && me) tasks.push(["/incident-reports", canHandleIncidents(user)
+    ? countOf(sql`select count(*)::int as count from incident_reports where status = 'Active' and progress = 'Open' and employee_id <> ${me}`)
+    : countOf(sql`select count(*)::int as count from incident_reports where status = 'Active' and employee_id = ${me}
+        and handler_updated_at is not null and (clerk_seen_at is null or handler_updated_at > clerk_seen_at)`)]);
 
   const counts: NotificationCounts = {};
   const results = await Promise.allSettled(tasks.map(([, task]) => task));

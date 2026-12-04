@@ -1,12 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Ban, ChevronDown, CircleCheck, ClipboardPaste, Clock, Download, FileText, Flower2, ImageIcon, Paperclip, Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2, Undo2, Upload, Users, X } from "lucide-react";
+import { Ban, ChevronDown, CircleCheck, Clock, Download, FileText, Flower2, Paperclip, Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2, Undo2, Users, X } from "lucide-react";
 
 import { confirmDialog, promptDialog } from "@/components/app-dialog";
+import { acceptedFiles, FileDrop, FileIcon, shrinkIfPhoto, sizeLabel } from "@/components/file-drop";
 import { MetricTile } from "@/components/metric-tile";
 import { StatusBadge } from "@/components/status-badge";
-import { pastedImages, PASTE_UNSUPPORTED, readClipboardImages } from "@/components/paste-image";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -41,7 +41,6 @@ const field = "h-9 w-full rounded-md border bg-background px-3 text-sm";
 const OTHER = "Other";
 const OTHER_MAS = "__other_mas__";
 const csvCell = (value: string | number) => { const text = String(value); return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text; };
-const sizeLabel = (bytes: number) => bytes >= 1_000_000 ? `${(bytes / 1_000_000).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1000))} KB`;
 const fileUrl = (id: string, download = false) => `/api/deceased-members/files?id=${encodeURIComponent(id)}${download ? "&download=1" : ""}`;
 const reviewTone = { Pending: "warning", Confirmed: "success", Rejected: "danger" } as const;
 
@@ -63,23 +62,6 @@ async function sendJson(method: "POST" | "PATCH", body: Record<string, unknown>)
   const response = await fetch("/api/deceased-members", { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const result = await parseJsonResponse<{ success: boolean; message?: string; record?: DeceasedRecord }>(response);
   return { ok: response.ok && result.success, message: result.message ?? (response.ok ? "Saved." : "Unable to save."), record: result.record };
-}
-
-/**
- * A photo over 1.5 MB is redrawn at most 2,000 px wide or tall as a JPEG, in colour, so certificates stay readable and
- * the upload stays under the 4 MB limit. Other files (PDF, Word, Excel, HEIC the browser cannot draw) go as they are.
- */
-async function shrinkIfPhoto(file: File): Promise<File> {
-  if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size <= 1_500_000) return file;
-  try {
-    const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(bitmap.height * scale);
-    canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
-    return blob && blob.size < file.size ? new File([blob], file.name.replace(/\.\w+$/, "") + ".jpg", { type: "image/jpeg" }) : file;
-  } catch { return file; }
 }
 
 /** Sends the files one at a time; returns the record as it is after the last one, and the files that failed. */
@@ -278,13 +260,9 @@ function RecordForm({ data, record, say, busyRef, onDone, onCancel }: {
     setDraft((current) => ({ ...current, [key]: current[key].includes(item) ? current[key].filter((value) => value !== item) : [...current[key], item] }));
   }
   function addFiles(list: FileList | File[] | null) {
-    const picked = [...(list ?? [])];
-    const refused = picked.filter((file) => !DECEASED_FILE_TYPES[file.type] && !/\.(pdf|docx?|xlsx?|jpe?g|png|webp|heic|heif)$/i.test(file.name));
-    const tooBig = picked.filter((file) => file.size > MAX_DECEASED_FILE_BYTES && !/^image\/(jpeg|png|webp)$/.test(file.type));
-    const ok = picked.filter((file) => !refused.includes(file) && !tooBig.includes(file));
+    const { ok, problem } = acceptedFiles(list, DECEASED_FILE_TYPES, MAX_DECEASED_FILE_BYTES);
     setQueued((current) => [...current, ...ok]);
-    const problems = [...refused.map((file) => `${file.name}: use a photo, PDF, Word or Excel file.`), ...tooBig.map((file) => `${file.name} is over 4 MB.`)];
-    if (problems.length) say(false, problems.join("\n"));
+    if (problem) say(false, problem);
   }
   async function removeFile(file: DeceasedFile) {
     if (!(await confirmDialog(`Remove ${file.name} from this record?`))) return;
@@ -411,7 +389,7 @@ function RecordForm({ data, record, say, busyRef, onDone, onCancel }: {
         </FormSection>
 
         <FormSection title="Attached files" hint="Photos or scans of the requirements, PDFs, Word or Excel. As many as needed; large photos are made smaller for you.">
-          <FileDrop onFiles={addFiles} disabled={Boolean(busy)} />
+          <FileDrop onFiles={addFiles} disabled={Boolean(busy)} accept={DECEASED_FILE_ACCEPT} />
           {(files.length > 0 || queued.length > 0) && <ul className="mt-3 divide-y rounded-lg border">
             {files.map((file) => <li key={file.id} className="flex items-center gap-3 px-3 py-2 text-sm">
               <FileIcon type={file.type} /><a href={fileUrl(file.id)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-medium hover:underline">{file.name}</a>
@@ -454,31 +432,6 @@ function Checklist({ name, items, ticked, onToggle, other, onOther, label = (ite
     {ticked.includes(OTHER) && <Input className="h-9" value={other} onChange={(event) => onOther(event.target.value)} placeholder="Type the other one" aria-label={`Other ${name === "req" ? "requirement" : "claim"}`} autoFocus />}
   </div>;
 }
-
-function FileDrop({ onFiles, disabled }: { onFiles: (files: FileList | File[] | null) => void; disabled: boolean }) {
-  const [over, setOver] = useState(false);
-  const [pasteError, setPasteError] = useState("");
-  const input = useRef<HTMLInputElement>(null);
-  // A copied photo (December 1, 2026; components/paste-image.ts): Paste photo, or Ctrl+V on the box.
-  return <div tabIndex={0} aria-label="Files: drop, choose, or press Ctrl+V to paste a copied photo" onDragOver={(event) => { event.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
-    onDrop={(event) => { event.preventDefault(); setOver(false); if (!disabled) onFiles(event.dataTransfer.files); }}
-    onPaste={(event) => { const files = pastedImages(event); if (!files.length || disabled) return; event.preventDefault(); setPasteError(""); onFiles(files); }}
-    className={`flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-6 text-center text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 ${over ? "border-primary bg-primary/5" : "border-input"}`}>
-    <Upload className="size-5 text-muted-foreground" />
-    <p className="text-muted-foreground">Drop files here, paste a copied photo, or</p>
-    <div className="flex flex-wrap justify-center gap-2">
-      <Button type="button" variant="outline" size="sm" onClick={() => input.current?.click()} disabled={disabled}><Paperclip className="mr-2 size-4" />Choose files</Button>
-      <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={async () => {
-        setPasteError("");
-        try { onFiles(await readClipboardImages()); } catch (caught) { setPasteError(caught instanceof Error ? caught.message : PASTE_UNSUPPORTED); }
-      }}><ClipboardPaste className="mr-2 size-4" />Paste photo</Button>
-    </div>
-    {pasteError && <p role="alert" className="text-xs text-red-700">{pasteError}</p>}
-    <input ref={input} type="file" multiple accept={DECEASED_FILE_ACCEPT} className="hidden" onChange={(event) => { onFiles(event.target.files); event.target.value = ""; }} />
-  </div>;
-}
-
-const FileIcon = ({ type }: { type: string }) => type.startsWith("image/") ? <ImageIcon className="size-4 shrink-0 text-muted-foreground" /> : <FileText className="size-4 shrink-0 text-muted-foreground" />;
 
 // ---------------------------------------------------------------- one record
 

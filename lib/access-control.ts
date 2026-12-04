@@ -19,13 +19,13 @@ const roleRoutes: Record<string, string[]> = {
   // The executive workspace is the analytics dashboard, Company Reports, Report Review, MAM, Statements of Account, Members, and attendance; it does not receive the shared employee pages.
   ceo: ["/", "/company-reports", "/admin-reports", "/mas-report", "/mam", "/soa", "/members", "/search-records", "/attendance-tracking", "/attendance", "/settings"],
   president: ["/", "/company-reports", "/admin-reports", "/mas-report", "/mam", "/soa", "/members", "/search-records", "/attendance-tracking", "/attendance", "/settings"],
-  "hr officer": ["/", "/todays-entries", "/audit", "/dropouts", "/employees", "/branches", "/attendance", "/attendance-reviews", "/attendance-tracking", "/leave-requests", "/leave-approvals", "/settings"],
-  hr: ["/", "/todays-entries", "/audit", "/dropouts", "/employees", "/branches", "/attendance", "/attendance-reviews", "/attendance-tracking", "/leave-requests", "/leave-approvals", "/settings"],
-  finance: ["/", "/audit", "/members", "/search-records", "/fully-paid", "/clearing", "/remittances", "/mam", "/programs", "/expenses", "/cash-transactions", "/vendor-payables", "/commissions", "/payroll", "/fidelity", "/history", "/inventory", "/deceased-members", "/attendance", "/attendance-tracking", "/leave-requests", "/settings"],
-  "entry clerk": ["/", "/todays-entries", "/clearing", "/my-entries", "/new-sales", "/members", "/search-records", "/dropouts", "/collections", "/remittances", "/attendance", "/leave-requests", "/reports", "/inventory", "/deceased-members", "/settings"],
+  "hr officer": ["/", "/todays-entries", "/audit", "/dropouts", "/employees", "/branches", "/attendance", "/attendance-reviews", "/attendance-tracking", "/leave-requests", "/leave-approvals", "/incident-reports", "/settings"],
+  hr: ["/", "/todays-entries", "/audit", "/dropouts", "/employees", "/branches", "/attendance", "/attendance-reviews", "/attendance-tracking", "/leave-requests", "/leave-approvals", "/incident-reports", "/settings"],
+  finance: ["/", "/audit", "/members", "/search-records", "/fully-paid", "/clearing", "/remittances", "/mam", "/programs", "/expenses", "/cash-transactions", "/vendor-payables", "/commissions", "/payroll", "/fidelity", "/history", "/inventory", "/deceased-members", "/incident-reports", "/attendance", "/attendance-tracking", "/leave-requests", "/settings"],
+  "entry clerk": ["/", "/todays-entries", "/clearing", "/my-entries", "/new-sales", "/members", "/search-records", "/dropouts", "/collections", "/remittances", "/attendance", "/leave-requests", "/reports", "/inventory", "/deceased-members", "/incident-reports", "/settings"],
   // IT builds and runs the system: accounts, roles, configuration, and the audit trail.
-  "it clerk": ["/", "/user-accounts", "/roles", "/employees", "/branches", "/programs", "/master-data", "/history", "/entry-corrections", "/member-corrections", "/dropouts", "/search-records", "/fully-paid", "/settings"],
-  it: ["/", "/user-accounts", "/roles", "/employees", "/branches", "/programs", "/master-data", "/history", "/entry-corrections", "/member-corrections", "/dropouts", "/search-records", "/fully-paid", "/settings"],
+  "it clerk": ["/", "/user-accounts", "/roles", "/employees", "/branches", "/programs", "/master-data", "/history", "/entry-corrections", "/member-corrections", "/dropouts", "/search-records", "/fully-paid", "/incident-reports", "/settings"],
+  it: ["/", "/user-accounts", "/roles", "/employees", "/branches", "/programs", "/master-data", "/history", "/entry-corrections", "/member-corrections", "/dropouts", "/search-records", "/fully-paid", "/incident-reports", "/settings"],
   mas: ["/", "/mas-sales", "/mas-collections", "/members", "/remittances", "/mam", "/fidelity", "/attendance", "/leave-requests", "/master-data", "/settings"],
   // A Collector submits the collections of the MAS whose members they collected (Submit Collections, November 3, 2026),
   // and their own New Sales (owner, November 4, 2026), also from their MAS workspace, which needs the page here too.
@@ -75,6 +75,17 @@ export const keepsInventory = (context: Pick<AccessContext, "roleNames">) => can
  */
 export const canOverseeDeceased = canOverseeInventory;
 export const keepsDeceasedRecords = keepsInventory;
+/**
+ * Incident Reports (owner, December 4, 2026): Entry Clerks report what happened in their branch office (something
+ * broken, an outage, a theft, an accident); Administrators, HR, Finance and IT handle every report (Open, In progress,
+ * Resolved). These roles always have the page, even when their pages were configured in Roles before it existed; anyone
+ * else needs it ticked in Roles and then files reports of their own (lib/incident-reports.ts).
+ */
+export const canHandleIncidents = (context: Pick<AccessContext, "roleNames">) => context.roleNames.some((role) => {
+  const name = normalizeRoleName(role);
+  return isAdministratorRole(role) || isFinanceFamilyRole(role) || hrRoles.includes(name) || itRoles.includes(name);
+});
+export const keepsIncidentReports = (context: Pick<AccessContext, "roleNames">) => canHandleIncidents(context) || context.roleNames.some((role) => normalizeRoleName(role) === "entry clerk");
 /** MAS-Officer, written "MAS-Officer" or "MAS Officer" (owner, November 16, 2026). */
 export const isMasOfficerRole = (role: string) => /^mas[\s-]+officer$/.test(normalizeRoleName(role));
 /** A MAS, including a MAS-Officer: sells, collects and has members like any MAS. */
@@ -168,6 +179,7 @@ export function canAccessPath(context: AccessContext, pathname: string): boolean
   if (context.realAccess && !clerkAsMas && !canAccessPath(context.realAccess, pathname)) return false;
   if (routeMatches(pathname, "/inventory") && keepsInventory(context)) return true;
   if (routeMatches(pathname, "/deceased-members") && keepsDeceasedRecords(context)) return true;
+  if (routeMatches(pathname, "/incident-reports") && keepsIncidentReports(context)) return true;
   const routes = accessibleRoutes(context);
   return routes.includes("*") || routes.some((route) => routeMatches(pathname, route));
 }

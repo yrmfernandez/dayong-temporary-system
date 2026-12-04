@@ -840,6 +840,91 @@ export const deceased_claim_files = pgTable("deceased_claim_files", {
   index("deceased_claim_files_claim_idx").on(t.claim_id),
 ]).enableRLS();
 
+/**
+ * Incident Reports (owner, December 4, 2026): what an Entry Clerk reports about their branch office: something broken,
+ * an outage, a theft, an accident, a complaint (lib/incident-reports.ts). Administrators, HR, Finance and IT handle
+ * them: Open, then In progress, then Resolved with what was done. A removed (withdrawn) report keeps its row.
+ */
+export const incident_reports = pgTable("incident_reports", {
+  ...rowSeq(),
+  report_id: text().primaryKey(),
+  /** The clerk who filed it (only they change its details). */
+  employee_id: text().notNull(),
+  employee_name: text(),
+  branch: text().notNull(),
+  /** One of INCIDENT_CATEGORIES (lib/incident-reports-rules.ts); "Other" with category_other. */
+  category: text().notNull(),
+  category_other: text(),
+  /** Minor, Major, Urgent */
+  severity: text().notNull().default("Minor"),
+  title: text().notNull(),
+  occurred_on: day("occurred_on").notNull(),
+  /** HH:MM, when known. */
+  occurred_time: text(),
+  /** Where in the office (counter, CR, roof...). */
+  location: text(),
+  description: text().notNull(),
+  people_involved: text(),
+  /** What the clerk did right away. */
+  action_taken: text(),
+  estimated_cost: money("estimated_cost"),
+  /** Open, In progress, Resolved: moved by Administrators, HR, Finance and IT. */
+  progress: text().notNull().default("Open"),
+  /** What was done, written when it is resolved. */
+  resolution: text(),
+  handled_by_employee_id: text(),
+  handled_by_name: text(),
+  handled_at: moment("handled_at"),
+  resolved_at: moment("resolved_at"),
+  /** The last time a handler changed it or wrote on it; the clerk's sidebar number counts reports updated since clerk_seen_at. */
+  handler_updated_at: moment("handler_updated_at"),
+  clerk_seen_at: moment("clerk_seen_at"),
+  /** Active, Removed */
+  status: text().notNull().default("Active"),
+  removed_reason: text(),
+  removed_at: moment("removed_at"),
+  updated_at: moment("updated_at"),
+  ...encoder(),
+}, (t) => [
+  index("incident_reports_clerk_idx").on(t.employee_id, t.status),
+  index("incident_reports_progress_idx").on(t.progress, t.status),
+  index("incident_reports_branch_idx").on(t.branch, t.occurred_on),
+]).enableRLS();
+
+/** Photos and documents on an Incident Report (any number, up to MAX_INCIDENT_FILES): kept in Supabase Storage. */
+export const incident_report_files = pgTable("incident_report_files", {
+  ...rowSeq(),
+  file_id: text().primaryKey(),
+  report_id: text().notNull(),
+  file_name: text().notNull(),
+  mime_type: text().notNull(),
+  size_bytes: integer().notNull(),
+  storage_path: text().notNull(),
+  /** Set when the file is taken off the report; the stored file and the row stay. */
+  removed_at: moment("removed_at"),
+  ...encoder(),
+}, (t) => [
+  index("incident_report_files_report_idx").on(t.report_id),
+]).enableRLS();
+
+/**
+ * The timeline of an Incident Report: follow-up notes from the clerk or a handler, and each change of progress
+ * (progress_to set) with its note.
+ */
+export const incident_report_notes = pgTable("incident_report_notes", {
+  ...rowSeq(),
+  note_id: text().primaryKey(),
+  report_id: text().notNull(),
+  body: text().notNull(),
+  /** Open, In progress or Resolved when this note moved the report; blank for a plain note. */
+  progress_to: text(),
+  /** Written by a handler (Administrator, HR, Finance, IT), not the clerk. */
+  by_handler: boolean().notNull().default(false),
+  ...encoder(),
+}, (t) => [
+  index("incident_report_notes_report_idx").on(t.report_id),
+]).enableRLS();
+
 export const beneficiaries = pgTable("beneficiaries", {
   ...rowSeq(),
   beneficiary_id: text().primaryKey(),
