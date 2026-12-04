@@ -6236,6 +6236,94 @@ test('company program deductions on paid payrolls wait until the Collection that
   assert.deepEqual((await overview()).map((item) => item.collectionId), ['', ''], 'both waiting again');
 });
 
+test('Salary deduction Collections: suggested for the matching payroll deduction, listed until linked, and the link shown on the payroll (December 4, 2026)', async () => {
+  const h = harness({ userId: 'USR-9', employeeId: 'DPE-9', name: 'Admin', roleNames: ['Administrator'], permissions: { manageUsers: true } });
+  h.rows.Employees = [[], ['MD-2099-0012', 'SANTOS, ANA M.', 'BR-1', 'Entry Clerk', 'active']];
+  h.rows['Employee Branches'] = [[]];
+  await seed('cash_accounts', [{ cash_account_id: 'CAC-1', account_name: 'Cash on Hand', account_type: 'cash', opening_balance: 0, status: 'active' }]);
+  await h.sync();
+  await seedAccount({ program: 'DP-1', programName: 'Plan One', basePay: 350, doi: '2099-01-15', surname: 'SANTOS', firstName: 'ANA' });
+  await seed('pay_profiles', [{ employee_id: 'MD-2099-0012', base_type: 'daily', base_rate: 500, commission_eligible: false, hours_per_day: 8, overtime_multiplier: 1.25, status: 'active' }]);
+  const route = h.load('app/api/payroll/route.ts');
+  const post = async (body) => { const res = await route.POST(new Request('http://localhost/api/payroll', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })); return { status: res.status, body: await res.json() }; };
+  const overview = async () => (await (await route.GET(new Request('http://localhost/api/payroll'))).json());
+  const col = (id, or, amount, method) => ({ collection_id: id, collection_batch_id: 'CBT', enrollment_id: 'ENR-1', member_id: 'MEM-1', member_number: 'PH-1', program_id: 'DP-1', or_number: or, or_date: '2099-09-21', amount_collected: amount, month_from: '2099-02', month_to: '2099-02', status: 'Posted', remittance_method: method, encoded_at: '2099-09-21T02:00:00Z' });
+  await seed('collections', [col('C-SAL', '601 A', 350, 'Salary deduction'), col('C-CASH', '602 A', 350, 'Cash'), col('C-SAL2', '603 A', 700, 'Salary deduction')]);
+  let data = await overview();
+  assert.deepEqual(data.salaryCollections.map((item) => [item.orNumber, item.memberName]).sort(), [['601 A', 'SANTOS, ANA'], ['603 A', 'SANTOS, ANA']], 'only Salary deduction Collections, not linked');
+
+  const { id } = (await post({ action: 'create', periodFrom: '2099-09-01', periodTo: '2099-09-15' })).body;
+  const deduction = await post({ action: 'addAdjustment', runId: id, employeeId: 'MD-2099-0012', kind: 'Deduction', category: 'Company program', programId: 'DP-1', amount: 350, reason: 'Own membership' });
+  assert.equal(deduction.status, 201, JSON.stringify(deduction.body));
+  let detail = await (await route.GET(new Request(`http://localhost/api/payroll?runId=${id}`))).json();
+  assert.deepEqual(detail.deductionLinks, {}, 'not linked yet on the payroll');
+  assert.equal((await post({ action: 'approve', runId: id })).status, 200);
+  assert.equal((await post({ action: 'pay', runId: id, payDate: '2099-09-20', cashAccount: 'Cash on Hand', branch: 'BR-1' })).status, 200);
+  data = await overview();
+  assert.deepEqual(data.programDeductions[0].suggestions.map((item) => item.orNumber), ['601 A'], 'same program, amount and person; not the cash one, not another amount');
+  assert.equal((await post({ action: 'linkDeduction', adjustmentId: deduction.body.id, orNumber: '601 A' })).status, 200);
+  data = await overview();
+  assert.deepEqual(data.salaryCollections.map((item) => item.orNumber), ['603 A'], 'a linked one leaves the list');
+  detail = await (await route.GET(new Request(`http://localhost/api/payroll?runId=${id}`))).json();
+  assert.equal(detail.deductionLinks[deduction.body.id].orNumber, '601 A', 'the link shows on the payroll');
+
+  const { sameName } = h.load('lib/payroll.ts');
+  assert.ok(sameName('FERNANDEZ, YMAN REY', 'Fernandez Yman'));
+  assert.ok(!sameName('SANTOS, ANA', 'SANTOS, MARIA'), 'another first name');
+  assert.ok(!sameName('SANTOS, ANA', 'CRUZ, ANA'), 'another surname');
+});
+
+test('Vendor Payables: a bill without payment is cancelled; one with payments is voided with its cash outflows, by an approver only (December 4, 2026)', async () => {
+  const finance = { userId: 'U3', employeeId: 'DPE-0003', name: 'finance', roleNames: ['Finance'], permissions: {} };
+  const h = harness(finance);
+  await seed('cash_accounts', [{ cash_account_id: 'CAC-1', account_name: 'Cash on Hand', account_type: 'cash', opening_balance: 0, status: 'active' }]);
+  const bill = (id, amount) => ({ payable_id: id, invoice_date: '2026-10-01', due_date: '2026-10-30', vendor: 'Casket Co', category: 'Casket Purchases', description: 'Caskets', amount, amount_paid: 0, balance: amount, branch: 'MINTAL', status: 'Outstanding' });
+  await seed('vendor_payables', [bill('PAY-1', 1000), bill('PAY-2', 500)]);
+  const vendors = h.load('app/api/vendor-payables/route.ts');
+  const patch = async (body) => { const res = await vendors.PATCH(new Request('http://localhost/api/test', { method: 'PATCH', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })); return { status: res.status, body: await res.json() }; };
+  const row = async (id) => (await query(`select status, void_reason, voided_by_name from vendor_payables where payable_id = '${id}'`))[0];
+
+  assert.match((await patch({ action: 'cancel', id: 'PAY-1', reason: '' })).body.message, /reason/);
+  const cancelled = await patch({ action: 'cancel', id: 'PAY-1', reason: 'Entered twice' });
+  assert.deepEqual([cancelled.status, cancelled.body.status], [200, 'Cancelled']);
+  assert.deepEqual(await row('PAY-1'), { status: 'Cancelled', void_reason: 'Entered twice', voided_by_name: 'finance' });
+  assert.match((await patch({ id: 'PAY-1', amount: 100, account: 'Cash on Hand', date: '2026-10-20' })).body.message, /cancelled; it takes no payment/);
+  assert.match((await patch({ action: 'cancel', id: 'PAY-1', reason: 'Again' })).body.message, /already cancelled/);
+
+  assert.equal((await patch({ id: 'PAY-2', amount: 200, account: 'Cash on Hand', date: '2026-10-20' })).status, 200);
+  assert.match((await patch({ action: 'cancel', id: 'PAY-2', reason: 'Wrong vendor' })).body.message, /Only an Administrator voids it/, 'Finance does not void payments');
+  h.setUser({ userId: 'U1', employeeId: 'DPE-0001', name: 'admin', roleNames: ['Administrator'], permissions: { manageUsers: true } });
+  const voided = await patch({ action: 'cancel', id: 'PAY-2', reason: 'Wrong vendor' });
+  assert.deepEqual([voided.body.status, voided.body.voidedPayments], ['Voided', 1]);
+  assert.deepEqual((await query("select status, void_reason from cash_transactions where reference_id = 'PAY-2'")).map((item) => [item.status, item.void_reason]), [['Voided', 'Vendor bill PAY-2 voided: Wrong vendor']], 'its payment is voided in the cash ledger');
+  assert.equal((await (await vendors.GET()).json()).canVoidPayments, true);
+});
+
+test('export table: one description gives the same PDF, CSV and printable page (December 4, 2026)', () => {
+  const { exportCsv, exportPdf, exportHtml, columnsOf, cellText } = harness().load('lib/export-table.ts');
+  const table = {
+    title: 'Vendor Payables Register', fileName: 'vendor-payables', meta: [['Branch', 'MINTAL'], ['Showing', 'Open']],
+    sections: [{ columns: columnsOf(['Vendor', 'Total', 'Qty'], { money: ['Total'], numbers: ['Qty'] }), rows: [['Casket, Co "A"', 1234.5, 2], ['=SUM(A1)', 10, 1]], totals: ['TOTAL', 1244.5, 3] }],
+    signatures: ['Prepared by', 'Approved by'],
+  };
+  const csv = exportCsv(table);
+  assert.ok(csv.startsWith('﻿Vendor Payables Register'), 'with a BOM for Excel');
+  assert.match(csv, /"Casket, Co ""A""",1234\.5,2/, 'quoted, numbers plain');
+  assert.match(csv, /'=SUM\(A1\),10,1/, 'a formula stays text');
+  assert.match(csv, /TOTAL,1244\.5,3/);
+  assert.equal(cellText(1234.5, { label: 'x', format: 'money' }), '1,234.50');
+  const pdf = Buffer.from(exportPdf(table)).toString('latin1');
+  assert.ok(pdf.startsWith('%PDF-1.4') && pdf.trimEnd().endsWith('%%EOF'), 'a whole PDF');
+  assert.match(pdf, /\(1,234\.50\) Tj/, 'money with two decimals');
+  assert.match(pdf, /\(VENDOR PAYABLES REGISTER\) Tj/);
+  const many = { ...table, sections: [{ ...table.sections[0], rows: Array.from({ length: 120 }, (_, index) => [`Vendor ${index}`, index, 1]) }] };
+  assert.match(Buffer.from(exportPdf(many)).toString('latin1'), /\/Count [3-9]/, 'long tables run over several pages');
+  const page = exportHtml(table);
+  assert.match(page, /<th class="right">Total<\/th>/);
+  assert.match(page, /Casket, Co &quot;A&quot;/, 'escaped');
+  assert.match(page, /<div>Prepared by<\/div>/);
+});
+
 test('settings, roles and holidays save by key or ID, and saving twice at once adds nothing twice (upgrade #6 phase 4)', async () => {
   const h = harness({ userId: 'U1', employeeId: 'DPE-0001', name: 'admin', roleNames: ['Administrator'], permissions: { manageUsers: true } });
   const { runAsSystem } = h.load('lib/encoder-context.ts');

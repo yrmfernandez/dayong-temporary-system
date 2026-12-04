@@ -1,7 +1,9 @@
 "use client";
 
+import { columnsOf, type ExportTable } from "@/lib/export-table";
+import { ExportButtons } from "@/components/export-buttons";
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type FormEvent, type RefObject, type SetStateAction } from "react";
-import { AlertTriangle, Boxes, CalendarCheck, Download, Minus, Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2, Users, Wallet, X } from "lucide-react";
+import { AlertTriangle, Boxes, CalendarCheck, Minus, Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2, Users, Wallet, X } from "lucide-react";
 
 import { confirmDialog, promptDialog } from "@/components/app-dialog";
 import { MetricTile } from "@/components/metric-tile";
@@ -26,7 +28,6 @@ type Show = "all" | "attention" | "low" | "unchecked";
 const field = "h-9 w-full rounded-md border bg-background px-3 text-sm";
 const conditionTone: Record<string, Tone> = { Good: "success", "Needs repair": "warning", Damaged: "danger", Missing: "danger" };
 const emptyDraft = (branch: string, keep?: Partial<Draft>): Draft => ({ name: "", quantity: "1", unit: keep?.unit ?? "pcs", category: keep?.category ?? "", condition: "Good", minQuantity: "", unitCost: "", note: "", branch });
-const csvCell = (value: string | number) => { const text = String(value); return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text; };
 const itemValue = (item: InventoryItem) => (item.unitCost ?? 0) * item.quantity;
 const checkedLabel = (item: InventoryItem, today: string) => {
   if (!item.lastCheckedOn) return "Never checked";
@@ -440,13 +441,10 @@ function Overview({ data, showRemoved, setShowRemoved }: { data: Data; showRemov
   }, new Map<string, InventoryItem[]>()).values()].sort((a, b) => a[0].branch.localeCompare(b[0].branch) || a[0].employeeName.localeCompare(b[0].employeeName));
 
   const shownActive = shown.filter((item) => item.status === "Active");
-  const exportCsv = () => {
+  const exportTable = (): ExportTable => {
     const header = ["Branch", "Clerk", "Item", "Category", "Quantity", "Unit", "Condition", "Low stock at", "Unit cost", "Value", "Last checked", "Status", "Removed reason", "Note", "Item ID"];
     const lines = [header, ...shown.map((item) => [item.branch, item.employeeName, item.name, item.category, item.quantity, item.unit, item.condition, item.minQuantity ?? "", item.unitCost ?? "", item.unitCost === null ? "" : itemValue(item).toFixed(2), item.lastCheckedOn, item.status, item.removedReason, item.note, item.id])];
-    const blob = new Blob([`﻿${lines.map((line) => line.map(csvCell).join(",")).join("\r\n")}\r\n`], { type: "text/csv;charset=utf-8" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob); link.download = `inventory-${branch ? `${branch.replace(/\W+/g, "-").toLowerCase()}-` : ""}${data.today}.csv`; link.click();
-    URL.revokeObjectURL(link.href);
+    return { title: "Inventory", fileName: `inventory-${branch ? `${branch.replace(/\W+/g, "-").toLowerCase()}-` : ""}${data.today}`, meta: [["Branch", branch || "All branches"], ["Items", String(shown.length)]], sections: [{ columns: columnsOf(header, { money: ["Unit cost", "Value"], numbers: ["Quantity", "Low stock at"], wide: ["Item", "Note"] }), rows: lines.slice(1) }] };
   };
 
   return <>
@@ -463,7 +461,7 @@ function Overview({ data, showRemoved, setShowRemoved }: { data: Data; showRemov
           <CardTitle className="text-base">Every clerk&apos;s inventory ({shown.length}{filtered ? ` of ${data.items.length}` : ""})</CardTitle>
           <div className="flex gap-2">
             {filtered && <Button type="button" size="sm" variant="ghost" onClick={() => { setSearch(""); setBranch(""); setClerk(""); setCategory(""); setShow("all"); }}>Clear filters</Button>}
-            <Button type="button" size="sm" variant="outline" onClick={exportCsv} disabled={!shown.length}><Download className="mr-2 size-4" />Download CSV</Button>
+            <ExportButtons build={exportTable} disabled={!shown.length} />
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">

@@ -1,8 +1,10 @@
 "use client";
 
+import { columnsOf, type ExportTable } from "@/lib/export-table";
+import { ExportButtons } from "@/components/export-buttons";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { ArrowLeft, Download, Pencil, Printer, Undo2 } from "lucide-react";
+import { ArrowLeft, Pencil, Printer, Undo2 } from "lucide-react";
 
 import { promptDialog } from "@/components/app-dialog";
 
@@ -54,13 +56,16 @@ const statusTone: Record<string, string> = {
   "No record": "bg-amber-50 text-amber-800 ring-1 ring-amber-300 dark:bg-amber-950/40 dark:text-amber-300",
 };
 
-function downloadCsv(name: string, rows: Array<Array<string | number>>) {
-  const text = rows.map((row) => row.map((cell) => { const value = String(cell); return /[",\n]/.test(value) ? `"${value.replaceAll("\"", "\"\"")}"` : value; }).join(",")).join("\r\n");
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([`﻿${text}`], { type: "text/csv;charset=utf-8" }));
-  link.download = name;
-  link.click();
-  URL.revokeObjectURL(link.href);
+/** Rows of a download: the first row is the header; an empty row starts a new section whose next row is its header. */
+function csvRows(name: string, rows: Array<Array<string | number>>) { return { name, rows }; }
+
+/** PDF and CSV of attendance rows (owner, December 4, 2026; lib/export-table.ts); Print keeps the sheet's own layout. */
+function attendanceTable({ name, rows }: { name: string; rows: Array<Array<string | number>> }): ExportTable {
+  const groups: Array<Array<Array<string | number>>> = [[]];
+  for (const row of rows) { if (!row.length) groups.push([]); else groups[groups.length - 1].push(row); }
+  const sections = groups.filter((group) => group.length).map(([header, ...body]) => ({ columns: columnsOf(header.map(String)), rows: body }));
+  const fileName = name.replace(/\.csv$/, "");
+  return { title: fileName.replace(/-/g, " ").replace(/^\w/, (letter) => letter.toUpperCase()), fileName, sections };
 }
 
 const summaryHeadings = ["Working days", "Present", "Days payable", "Late days", "Late", "Undertime", "Overtime hrs", "Regular hrs", "Total hrs", "Approved leave", "Other leave", "Day off", "Not required", "Absent", "AWOL", "No record", "No time-out", "Attendance"];
@@ -154,9 +159,9 @@ export function AttendanceSheet({ mode = "all" }: { mode?: "all" | "employee" })
           <div className="flex flex-wrap gap-2 print:hidden">
             <div className="flex rounded-md border p-0.5">{(["sheet", "summary"] as const).map((option) => <Button key={option} type="button" size="sm" variant={view === option ? "default" : "ghost"} onClick={() => setView(option)}>{option === "sheet" ? "Sheet" : "Summary"}</Button>)}</div>
             {controls}
-            <Button type="button" variant="outline" onClick={() => view === "sheet"
-              ? downloadCsv(`attendance-sheet-${from}-to-${to}.csv`, [["Employee ID", "Employee Name", ...sheetDates(from, to).map((day) => `${day.weekday} ${Number(day.date.slice(8))}`), "Total Days", ...(all.showRates ? ["Rate"] : [])], ...shownRows.map((row) => [row.employee.id, row.employee.name, ...row.cells.map((cell) => cell.code), row.summary.daysPayable, ...(all.showRates ? [row.rate] : [])])])
-              : downloadCsv(`attendance-summary-${from}-to-${to}.csv`, [["Employee ID", "Employee", "Branch", "Roles", "Status", ...summaryHeadings], ...shownRows.map((row) => [row.employee.id, row.employee.name, row.employee.branch, row.employee.roles.join("; "), row.employee.status, ...summaryCells(row.summary)])])}><Download className="size-4" />CSV</Button>
+            <ExportButtons size="default" formats={["pdf", "csv"]} build={() => attendanceTable(view === "sheet"
+              ? csvRows(`attendance-sheet-${from}-to-${to}.csv`, [["Employee ID", "Employee Name", ...sheetDates(from, to).map((day) => `${day.weekday} ${Number(day.date.slice(8))}`), "Total Days", ...(all.showRates ? ["Rate"] : [])], ...shownRows.map((row) => [row.employee.id, row.employee.name, ...row.cells.map((cell) => cell.code), row.summary.daysPayable, ...(all.showRates ? [row.rate] : [])])])
+              : csvRows(`attendance-summary-${from}-to-${to}.csv`, [["Employee ID", "Employee", "Branch", "Roles", "Status", ...summaryHeadings], ...shownRows.map((row) => [row.employee.id, row.employee.name, row.employee.branch, row.employee.roles.join("; "), row.employee.status, ...summaryCells(row.summary)])]))} />
             <Button type="button" variant="outline" onClick={() => window.print()}><Printer className="size-4" />Print</Button>
           </div>
         </CardHeader>
@@ -316,12 +321,12 @@ function EmployeeSheet({ result, period, from, to, onBack, onChanged }: { result
         <p className="text-sm font-medium">{period}</p>
       </div>
       <div className="flex flex-wrap gap-2 print:hidden">
-        <Button type="button" variant="outline" onClick={() => downloadCsv(`attendance-${employee.id}-${from}-to-${to}.csv`, [
+        <ExportButtons size="default" formats={["pdf", "csv"]} build={() => attendanceTable(csvRows(`attendance-${employee.id}-${from}-to-${to}.csv`, [
           ["Date", "Day", "Status", "Branch", "Time in", "Time out", "Regular hrs", "Total hrs", "Overtime hrs", "Late min", "Undertime min", "Leave", "Notes"],
           ...days.map((day) => [day.date, day.weekday, day.status + (day.missingTimeOut ? " (no time-out)" : "") + (day.restDayWork ? " (rest day)" : ""), day.branch, day.timeIn, day.timeOut, hours(day.regularHours), hours(day.totalHours), hours(day.overtimeHours), day.lateMinutes, day.undertimeMinutes, day.leave, day.notes]),
           [],
           summaryHeadings, summaryCells(summary),
-        ])}><Download className="size-4" />CSV</Button>
+        ]))} />
         <Button type="button" variant="outline" onClick={() => window.print()}><Printer className="size-4" />Print</Button>
       </div>
     </CardHeader>

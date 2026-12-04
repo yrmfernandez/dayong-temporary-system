@@ -1,5 +1,7 @@
 "use client";
 
+import { columnsOf, type ExportTable } from "@/lib/export-table";
+import { ExportButtons } from "@/components/export-buttons";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { useLiveRefresh } from "@/lib/use-live-refresh";
 import { CashOutFields, cashOutReady, type CashOut } from "@/components/cash-out-fields";
@@ -394,15 +396,11 @@ function YearSummary({ accounts, transactions }: { accounts: Account[]; transact
   const showUnsplit = rows.some((row) => row.unsplit !== 0);
   const sum = (pick: (row: (typeof rows)[number]) => number) => Math.round(rows.reduce((total, row) => total + pick(row), 0) * 100) / 100;
   const cell = (value: number) => value ? value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "";
-  function downloadCsv() {
-    const quote = (value: string | number) => { const text = String(value); return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text; };
+  function exportTable(): ExportTable {
     const header = ["Marketing Acc. Staff", ...columns, ...(showUnsplit ? [UNSPLIT] : []), "TOTAL", "Status", "Withdrawn (Y/N)", "Withdrawn amount", "Remaining"];
     const lines = [header, ...rows.map((row) => [row.masName, ...columns.map((column) => row.years[column] ?? ""), ...(showUnsplit ? [row.unsplit || ""] : []), row.total, row.status, row.withdrawnLabel || "N", row.withdrawn || "", row.remaining]),
       ["TOTAL", ...columns.map((column) => sum((row) => row.years[column] ?? 0)), ...(showUnsplit ? [sum((row) => row.unsplit)] : []), sum((row) => row.total), "", "", sum((row) => row.withdrawn), sum((row) => row.remaining)]];
-    const blob = new Blob([`﻿${lines.map((line) => line.map(quote).join(",")).join("\r\n")}`], { type: "text/csv;charset=utf-8" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob); link.download = `fidelity-bond-summary-${manilaToday()}.csv`; link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    return { title: "Fidelity Bond Summary by Year", fileName: `fidelity-bond-summary-${manilaToday()}`, landscape: true, meta: [["Employees", String(rows.length)], ["As of", manilaToday()]], sections: [{ columns: columnsOf(header, { money: [...columns, ...(showUnsplit ? [UNSPLIT] : []), "TOTAL", "Withdrawn amount", "Remaining"], wide: ["Marketing Acc. Staff"] }), rows: lines.slice(1, -1), totals: lines[lines.length - 1] }], footer: "Approved Fidelity only. Old-system balances by the years of the old Fidelity Bond sheet; this system's Fidelity by the year of its date." };
   }
   const head = "border border-border/60 px-3 py-2 text-center text-xs font-bold italic";
   const num = "border border-border/60 px-3 py-1.5 text-right tabular-nums";
@@ -410,7 +408,7 @@ function YearSummary({ accounts, transactions }: { accounts: Account[]; transact
     <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
       <div><CardTitle>Fidelity Bond summary by year</CardTitle>
         <p className="mt-1 text-xs text-muted-foreground">The employees shown by the filters above, every year (history dates do not apply). Approved Fidelity only; old-system balances by the years of the old Fidelity Bond sheet.</p></div>
-      <Button type="button" size="sm" variant="outline" onClick={downloadCsv} disabled={!rows.length}>CSV</Button>
+      <ExportButtons build={exportTable} disabled={!rows.length} />
     </CardHeader>
     <CardContent>
       <div className="overflow-x-auto">

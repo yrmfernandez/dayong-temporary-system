@@ -1,5 +1,7 @@
 "use client";
 
+import { columnsOf, type ExportCell, type ExportTable } from "@/lib/export-table";
+import { ExportButtons } from "@/components/export-buttons";
 import { useEffect, useRef, useState } from "react";
 import { paidInMonth } from "@/lib/mam-format";
 import { mamQuotaTotals, type buildMamReport } from "@/lib/mam-report";
@@ -10,7 +12,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { SearchSelect } from "@/components/ui/search-select";
 import {
-  Download, 
   Printer,
   RefreshCw,
   Search,
@@ -58,8 +59,6 @@ const monthLabel = (value: string) =>
     new Date(`${value}-01T00:00:00Z`)
   );
 
-const csvCell = (value: unknown) =>
-  `"${String(value ?? "").replace(/^[=+@\-]/, "'$&").replaceAll('"', '""')}"`;
 
 export default function MamPage() {
   const [report, setReport] = useState<Report | null>(null);
@@ -211,7 +210,7 @@ export default function MamPage() {
   }).length;
 
 
-  function exportCsv() {
+  function exportTable(): ExportTable {
     const table: unknown[][] = [
       [
         "Branch",
@@ -256,16 +255,9 @@ export default function MamPage() {
           period.state?.temporarilySuspended ? "Yes" : "No",
           period.error,
         ]);
-    const url = URL.createObjectURL(
-      new Blob(["\uFEFF" + table.map((r) => r.map(csvCell).join(",")).join("\r\n")], {
-        type: "text/csv;charset=utf-8",
-      })
-    );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `MAM-${report?.from}-${report?.to}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+    // PDF and CSV from the same rows (owner, December 4, 2026; lib/export-table.ts); Print keeps the MAM print layout.
+    const [header, ...body] = table as ExportCell[][];
+    return { title: "MAM", fileName: `MAM-${report?.from}-${report?.to}`, landscape: true, meta: [["Period", `${report?.from ?? ""} to ${report?.to ?? ""}`], ["Rows", String(body.length)]], sections: [{ columns: columnsOf(header.map(String), { money: ["Amount Received", "Covered Amount", "TMD", "Balance", "Quota", "Paid Toward Quota", "Quota Remaining"], numbers: ["NOP"], wide: ["Member", "Program"] }), rows: body }] };
   }
 
   return (
@@ -291,10 +283,7 @@ export default function MamPage() {
             <Printer className="mr-2 h-4 w-4" />
             Print
           </Button>
-          <Button disabled={!report} variant="outline" size="sm" onClick={exportCsv}>
-            <Download className="mr-2 h-4 w-4" />
-            Export CSV
-          </Button>
+          <ExportButtons build={exportTable} disabled={!report} formats={["pdf", "csv"]} />
         </div>
       </div>
 

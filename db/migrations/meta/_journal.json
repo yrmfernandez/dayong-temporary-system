@@ -498,6 +498,13 @@
       "when": 1796361425790,
       "tag": "0070_salary_deduction_method",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1796369471942,
+      "tag": "0071_vendor_payable_void",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,8 @@
 "use client";
 
-import { Download, Printer, RefreshCw } from "lucide-react";
+import { columnsOf, type ExportTable } from "@/lib/export-table";
+import { ExportButtons } from "@/components/export-buttons";
+import { Printer, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { MetricTile } from "@/components/metric-tile";
@@ -57,7 +59,6 @@ function group(sales: ReportLine[], collections: ReportLine[], key: (line: Repor
   for (const line of collections) add(line, "collections");
   return [...rows.values()].map((row) => ({ ...row, salesGross: round(row.salesGross), collectionGross: round(row.collectionGross), incentives: round(row.incentives), fidelity: round(row.fidelity), penalty: round(row.penalty), net: round(row.net) }));
 }
-const csvCell = (value: string | number) => { const text = String(value); return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text; };
 
 /**
  * The company's own report (owner, October 10, 2026; page /company-reports for administrators, CEO and President):
@@ -128,13 +129,10 @@ export function CompanyReports() {
   const viewLabel = VIEWS.find((item) => item.id === view)?.label ?? "";
   const headers = [viewLabel.replace(/^By /, ""), "New Sales", "New Sales gross", "Collections", "Collections gross", "Incentives", "Fidelity", "Penalty", "Company share"];
 
-  const exportCsv = () => {
+  const exportTable = (): ExportTable => {
     const lines = [headers, ...rows.map((row) => [row.detail ? `${row.label} (${row.detail})` : row.label, row.salesCount, row.salesGross, row.collectionCount, row.collectionGross, row.incentives, row.fidelity, row.penalty, row.net])];
     if (totals) lines.push(["Total", totals.salesCount, totals.salesGross, totals.collectionCount, totals.collectionGross, totals.incentives, totals.fidelity, totals.penalty, totals.net]);
-    const blob = new Blob([`﻿${lines.map((line) => line.map(csvCell).join(",")).join("\r\n")}\r\n`], { type: "text/csv;charset=utf-8" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob); link.download = `company-report-${view}-${from}-to-${to}.csv`; link.click();
-    URL.revokeObjectURL(link.href);
+    return { title: `Company Report: ${viewLabel}`, fileName: `company-report-${view}-${from}-to-${to}`, meta: [["Period", `${from} to ${to}`]], sections: [{ columns: columnsOf(headers, { money: ["New Sales gross", "Collections gross", "Incentives", "Fidelity", "Penalty", "Company share"], numbers: ["New Sales", "Collections"], wide: [headers[0]] }), rows: totals ? lines.slice(1, -1) : lines.slice(1), totals: totals ? lines[lines.length - 1] : undefined }] };
   };
 
   return (
@@ -162,7 +160,7 @@ export function CompanyReports() {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => void load()}><RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />Refresh</Button>
-            <Button type="button" variant="outline" size="sm" disabled={!rows.length} onClick={exportCsv}><Download className="size-4" />Export CSV</Button>
+            <ExportButtons build={exportTable} disabled={!rows.length} formats={["pdf", "csv"]} />
             <Button type="button" variant="outline" size="sm" onClick={() => window.print()}><Printer className="size-4" />Print</Button>
           </div>
         </CardContent>

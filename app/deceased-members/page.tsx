@@ -1,5 +1,7 @@
 "use client";
 
+import { columnsOf, type ExportTable } from "@/lib/export-table";
+import { ExportButtons } from "@/components/export-buttons";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Ban, ChevronDown, CircleCheck, Clock, Download, FileText, Flower2, Paperclip, Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2, Undo2, Users, X } from "lucide-react";
 
@@ -42,7 +44,6 @@ type Say = (ok: boolean, text: string) => void;
 const field = "h-9 w-full rounded-md border bg-background px-3 text-sm";
 const OTHER = "Other";
 const OTHER_MAS = "__other_mas__";
-const csvCell = (value: string | number) => { const text = String(value); return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text; };
 const fileUrl = (id: string, download = false) => `/api/deceased-members/files?id=${encodeURIComponent(id)}${download ? "&download=1" : ""}`;
 const reviewTone = { Pending: "warning", Confirmed: "success", Rejected: "danger" } as const;
 
@@ -586,15 +587,12 @@ function Overview({ data, showRemoved, setShowRemoved, say, reload }: { data: Da
   const active = shown.filter((record) => record.status === "Active");
   const fullPayments = active.reduce((total, record) => total + (record.fullPaymentAmount ?? 0), 0);
 
-  function downloadCsv() {
+  function exportTable(): ExportTable {
     const header = ["Record ID", "Branch", "MAS", "Deceased member / beneficiary", "Program", "Converted to services", "NOP", "TMD", "Date of death", "Requirements", "Missing requirements", "Claims", "Service", "Amount of full payment", "Full payment paid by", "Full payment reference", "Full payment report day", "Date of release", "Remarks", "Files", "Encoded by", "Encoded on", "Confirmation", "Reviewed by", "Review note", "Status", "Removed reason"];
     const lines = [header, ...shown.map((record) => [record.id, record.branch, record.masName, record.deceasedName, record.programName, record.convertedToServices ? "Yes" : "No", record.nop ?? "", record.totalMonthlyDeposit ?? "", record.dateOfDeath,
       listWithOther(record.requirements, record.requirementsOther).join("; "), missingRequirements(record).join("; "), listWithOther(record.claims, record.claimsOther).join("; "), serviceLabel(record), record.fullPaymentAmount ?? "", record.fullPaymentAmount ? record.fullPaymentPaidBy || "Cash" : "", record.fullPaymentReference, record.fullPaymentOn, record.dateOfRelease,
       record.remarks, record.files.length, record.employeeName, record.addedAt.slice(0, 10), DECEASED_REVIEW_LABELS[record.reviewStatus], record.reviewedBy, record.reviewNote, record.status, record.removedReason])];
-    const blob = new Blob([`﻿${lines.map((line) => line.map(csvCell).join(",")).join("\r\n")}`], { type: "text/csv;charset=utf-8" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob); link.download = `deceased-members-${data.today}.csv`; link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    return { title: "Deceased Members", fileName: `deceased-members-${data.today}`, meta: [["Records", String(shown.length)], ["Full payments", formatPeso(fullPayments)]], sections: [{ columns: columnsOf(header, { money: ["TMD", "Amount of full payment"], numbers: ["NOP", "Files"], wide: ["Deceased member / beneficiary", "Requirements", "Claims", "Remarks"] }), rows: lines.slice(1) }] };
   }
 
   return <div className="space-y-6">
@@ -611,7 +609,7 @@ function Overview({ data, showRemoved, setShowRemoved, say, reload }: { data: Da
           <div className="flex flex-wrap items-center gap-2">
             {filtered && <Button type="button" size="sm" variant="ghost" onClick={() => { setSearch(""); setBranch(""); setClerk(""); setKind(""); setMissingOnly(false); setFrom(""); setTo(""); setReview(""); }}>Clear filters</Button>}
             <label className="flex items-center gap-2 text-sm text-muted-foreground"><input type="checkbox" checked={showRemoved} onChange={(event) => setShowRemoved(event.target.checked)} />Show removed</label>
-            <Button type="button" size="sm" variant="outline" onClick={downloadCsv} disabled={!shown.length}><Download className="mr-2 size-4" />CSV</Button>
+            <ExportButtons build={exportTable} disabled={!shown.length} />
           </div>
         </div>
         <div className="flex flex-wrap gap-2">

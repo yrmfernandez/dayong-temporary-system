@@ -1198,6 +1198,13 @@ export const vendor_payables = pgTable("vendor_payables", {
   ...encoder(),
   /** Links filled by the database from the names (trigger fill_links, migration 0013); hidden from the Sheets layer. */
   branch_id: text().references(() => branches.branch_id, employeeRef),
+  /**
+   * Cancelled (no payment yet) or Voided (its payments' cash outflows voided too), with the reason (owner, December 4,
+   * 2026; lib/finance-operations.ts cancelVendorPayable). The row stays.
+   */
+  void_reason: text(),
+  voided_at: moment("voided_at"),
+  voided_by_name: text(),
 }, (t) => [index("vendor_payables_branch_id_idx").on(t.branch_id)]).enableRLS();
 
 export const bank_deposits = pgTable("bank_deposits", {

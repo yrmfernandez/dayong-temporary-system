@@ -1,6 +1,7 @@
 import { and, eq, ne, sql } from "drizzle-orm";
 
 import { currentDb, encodedBy, inTransaction, schema } from "@/lib/db";
+import { getEncoder } from "@/lib/encoder-context";
 import { createCashTransaction } from "@/lib/finance-data";
 import { createReadableId } from "@/lib/readable-id";
 import { manilaToday } from "@/lib/manila-date";
@@ -58,6 +59,7 @@ const toPayable = (row: typeof payablesTable.$inferSelect) => ({
   id: row.payable_id, invoiceDate: text(row.invoice_date), dueDate: text(row.due_date), vendor: text(row.vendor), category: text(row.category), description: text(row.description),
   amount: num(row.amount), amountPaid: num(row.amount_paid), balance: num(row.balance), branch: text(row.branch), status: text(row.status), referenceNumber: text(row.reference_number),
   remarks: text(row.remarks), paidAt: text(row.paid_at), paymentAccount: text(row.payment_account),
+  voidReason: text(row.void_reason), voidedAt: text(row.voided_at), voidedBy: text(row.voided_by_name), addedBy: text(row.encoded_by_name),
 });
 
 export async function getVendorPayables() {
@@ -84,6 +86,7 @@ export async function payVendorPayable(id: string, paid: unknown, input: { accou
   return inTransaction(async (tx) => {
     // Locked: a second payment on the same bill waits and then sees the new balance.
     const [row] = await tx.select().from(payablesTable).where(eq(payablesTable.payable_id, text(id))).for("update");
+    if (["Cancelled", "Voided"].includes(text(row.status))) throw new Error(`This bill is ${text(row.status).toLowerCase()}; it takes no payment.`);
     const total = num(row.amount), current = num(row.amount_paid);
     if (!Number.isFinite(payment) || payment <= 0 || Math.round(payment * 100) > Math.round((total - current) * 100)) throw new Error("Payment must be greater than zero and cannot exceed the balance.");
     const amountPaid = Math.round((current + payment) * 100) / 100, balance = Math.round((total - amountPaid) * 100) / 100, status = balance === 0 ? "Paid" : "Partially Paid";
@@ -91,6 +94,35 @@ export async function payVendorPayable(id: string, paid: unknown, input: { accou
     const cashId = (await createCashTransaction({ date: cash.date, direction: "outflow", category: "Vendor payment", description: `${text(row.vendor)}: ${text(row.description)}${status === "Paid" ? "" : " (partial)"}`,
       amount: payment, branch: cash.branch, account: cash.account, referenceType: "Vendor Payable", referenceId: row.payable_id, remarks: text(input.reference) || text(row.reference_number) })).id;
     return { id: row.payable_id, balance, status, cashTransactionId: cashId };
+  });
+}
+
+/**
+ * Cancels or voids a vendor bill, with the reason (owner, December 4, 2026: "in action add cancel/void"). A bill with no
+ * payment is Cancelled. A bill with payments is Voided, and the cash outflows of its payments (Cash Transactions,
+ * Vendor payment) are voided with it in the same transaction, so the money is back in the ledger; only an approver
+ * (`canVoidPayments`, as for voiding cash transactions) may do that. The row stays with who, when and why.
+ */
+export async function cancelVendorPayable(id: string, reason: string, canVoidPayments: boolean) {
+  const actor = getEncoder();
+  const why = text(reason);
+  if (why.length < 3) throw new Error("Give the reason for cancelling or voiding this bill.");
+  return inTransaction(async (tx) => {
+    const [row] = await tx.select().from(payablesTable).where(eq(payablesTable.payable_id, text(id))).for("update");
+    if (!row) throw new Error("Record not found.");
+    if (["Cancelled", "Voided"].includes(text(row.status))) throw new Error(`This bill is already ${text(row.status).toLowerCase()}.`);
+    const paid = num(row.amount_paid) > 0;
+    if (paid && !canVoidPayments) throw new Error("This bill has payments. Only an Administrator voids it, which also voids its payments in Cash Transactions.");
+    const status = paid ? "Voided" : "Cancelled";
+    let voidedPayments = 0;
+    if (paid) {
+      const cash = schema.cash_transactions;
+      const voided = await tx.update(cash).set({ status: "Voided", voided_at: actor.encodedAt, voided_by_user_id: actor.userId, void_reason: `Vendor bill ${row.payable_id} voided: ${why}` })
+        .where(and(eq(cash.reference_type, "Vendor Payable"), eq(cash.reference_id, row.payable_id), sql`coalesce(${cash.status}, 'Posted') <> 'Voided'`)).returning({ id: cash.transaction_id });
+      voidedPayments = voided.length;
+    }
+    await tx.update(payablesTable).set({ status, void_reason: why.slice(0, 300), voided_at: actor.encodedAt, voided_by_name: actor.name }).where(eq(payablesTable.payable_id, row.payable_id));
+    return { id: row.payable_id, status, voidedPayments };
   });
 }
 

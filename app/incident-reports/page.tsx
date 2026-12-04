@@ -1,5 +1,7 @@
 "use client";
 
+import { columnsOf, type ExportTable } from "@/lib/export-table";
+import { ExportButtons } from "@/components/export-buttons";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, ChevronDown, CircleDot, Download, Loader, MessageSquarePlus, Paperclip, Pencil, Play, Plus, RefreshCw, RotateCcw, Search, Siren, Trash2, Undo2, X } from "lucide-react";
 
@@ -33,7 +35,6 @@ type Say = (ok: boolean, text: string) => void;
 type Result = { ok: boolean; message: string; report?: IncidentReport };
 
 const field = "h-9 w-full rounded-md border bg-background px-3 text-sm";
-const csvCell = (value: string | number) => { const text = String(value); return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text; };
 const fileUrl = (id: string, download = false) => `/api/incident-reports/files?id=${encodeURIComponent(id)}${download ? "&download=1" : ""}`;
 const progressTone: Record<IncidentProgress, Tone> = { Open: "info", "In progress": "warning", Resolved: "success" };
 const severityTone: Record<IncidentSeverity, Tone> = { Minor: "neutral", Major: "orange", Urgent: "danger" };
@@ -496,14 +497,11 @@ function Overview({ data, showRemoved, setShowRemoved, say, reload, busyRef }: L
   const count = (test: (report: IncidentReport) => boolean) => active.filter(test).length;
   const monthStart = `${data.today.slice(0, 7)}-01`;
 
-  function downloadCsv() {
+  function exportTable(): ExportTable {
     const header = ["Report ID", "Branch", "Kind", "How serious", "Title", "Date", "Time", "Where", "What happened", "People involved", "Done right away", "Estimated cost", "Files", "Reported by", "Reported on", "Progress", "Handled by", "Resolution", "Resolved on", "Status", "Removed reason"];
     const lines = [header, ...shown.map((report) => [report.id, report.branch, categoryLabel(report), report.severity, report.title, report.occurredOn, report.occurredTime, report.location, report.description, report.peopleInvolved, report.actionTaken,
       report.estimatedCost ?? "", report.files.length, report.employeeName, report.addedAt.slice(0, 10), report.progress, report.handledBy, report.resolution, report.resolvedAt.slice(0, 10), report.status, report.removedReason])];
-    const blob = new Blob([`﻿${lines.map((line) => line.map(csvCell).join(",")).join("\r\n")}`], { type: "text/csv;charset=utf-8" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob); link.download = `incident-reports-${data.today}.csv`; link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    return { title: "Incident Reports", fileName: `incident-reports-${data.today}`, meta: [["Showing", progress === "unresolved" ? "Not resolved yet" : progress || "Any progress"], ["Reports", String(shown.length)]], sections: [{ columns: columnsOf(header, { money: ["Estimated cost"], numbers: ["Files"], wide: ["Title", "What happened", "Resolution"] }), rows: lines.slice(1) }] };
   }
 
   return <div className="space-y-6">
@@ -520,7 +518,7 @@ function Overview({ data, showRemoved, setShowRemoved, say, reload, busyRef }: L
           <div className="flex flex-wrap items-center gap-2">
             {filtered && <Button type="button" size="sm" variant="ghost" onClick={() => { setSearch(""); setBranch(""); setClerk(""); setCategory(""); setSeverity(""); setProgress("unresolved"); setFrom(""); setTo(""); }}>Clear filters</Button>}
             <label className="flex items-center gap-2 text-sm text-muted-foreground"><input type="checkbox" checked={showRemoved} onChange={(event) => setShowRemoved(event.target.checked)} />Show removed</label>
-            <Button type="button" size="sm" variant="outline" onClick={downloadCsv} disabled={!shown.length}><Download className="mr-2 size-4" />CSV</Button>
+            <ExportButtons build={exportTable} disabled={!shown.length} />
           </div>
         </div>
         <div className="flex flex-wrap gap-2">

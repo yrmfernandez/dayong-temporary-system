@@ -145,10 +145,12 @@ export async function leavePolicyFor(from: string, to: string) {
 }
 
 export async function getPayrollOverview() {
-  const [policy, runRows, profiles, employees, accounts, branches, programs, programDeductions] = await Promise.all([getPayrollPolicy(), currentDb().select().from(runsTable), getPayProfiles(), getEmployees(), getCashAccounts(), getBranches(), getPrograms(), getProgramDeductions()]);
+  const [policy, runRows, profiles, employees, accounts, branches, programs, programDeductions, salaryCollections] = await Promise.all([getPayrollPolicy(), currentDb().select().from(runsTable), getPayProfiles(), getEmployees(), getCashAccounts(), getBranches(), getPrograms(), getProgramDeductions(), unlinkedSalaryCollections()]);
   return {
     policy,
-    programDeductions,
+    programDeductions: withSuggestions(programDeductions, salaryCollections),
+    /** Collections paid by Salary deduction that no deduction is linked to yet (owner, December 4, 2026). */
+    salaryCollections,
     runs: runRows.map(readRun).sort((a, b) => b.periodFrom.localeCompare(a.periodFrom) || b.id.localeCompare(a.id)),
     profiles,
     employees: employees.filter((employee) => employee.status.toLowerCase() === "active").map((employee) => ({ id: employee.id, name: employee.name, branch: employee.branch, roles: employee.roles })),
@@ -175,8 +177,13 @@ async function readRunDetail(runId: string, db: Queryable, lock = false) {
   return { run: readRun(row), lines, adjustments, totals: runTotals(lines, adjustments) };
 }
 
-export function getPayrollRun(runId: string) {
-  return readRunDetail(runId, currentDb());
+export async function getPayrollRun(runId: string) {
+  const detail = await readRunDetail(runId, currentDb());
+  // Each Company program deduction's linked Collection, shown on the payroll (owner, December 4, 2026).
+  const linked = await currentDb().select({ id: adjustmentsTable.adjustment_id, orNumber: schema.collections.or_number, linkedBy: adjustmentsTable.collection_linked_by, linkedAt: adjustmentsTable.collection_linked_at })
+    .from(adjustmentsTable).innerJoin(schema.collections, eq(schema.collections.collection_id, adjustmentsTable.collection_id))
+    .where(and(eq(adjustmentsTable.payroll_id, detail.run.id), eq(adjustmentsTable.category, COMPANY_PROGRAM_CATEGORY)));
+  return { ...detail, deductionLinks: Object.fromEntries(linked.map((row) => [row.id, { orNumber: text(row.orNumber), linkedBy: text(row.linkedBy), linkedAt: text(row.linkedAt) }])) };
 }
 
 /** Earned incentive reference: gross less company remittance on remitted collections, by accountable employee. */
@@ -418,7 +425,54 @@ export async function deletePayrollRun(runId: string) {
 export type ProgramDeduction = {
   id: string; runId: string; periodFrom: string; periodTo: string; paidAt: string; employeeId: string; employeeName: string;
   programId: string; program: string; amount: number; reason: string; collectionId: string; orNumber: string; linkedAt: string; linkedBy: string;
+  /** Unlinked Salary deduction Collections of the same program and amount whose member name is the employee's (withSuggestions). */
+  suggestions?: SalaryCollection[];
 };
+
+/**
+ * A Collection paid by Salary deduction (lib/salary-deduction.ts) that no Company program deduction is linked to yet
+ * (owner, December 4, 2026): encoded but not matched to a payroll deduction, or deducted outside the payroll. Newest
+ * first, at most 1,000.
+ */
+export type SalaryCollection = { collectionId: string; orNumber: string; orDate: string; encodedOn: string; amount: number; programId: string; program: string; memberName: string; branch: string; encodedBy: string; remittanceStatus: string };
+
+export async function unlinkedSalaryCollections(db: Queryable = currentDb()): Promise<SalaryCollection[]> {
+  const result = await db.execute(sql`select c.collection_id, c.or_number, c.or_date::text as or_date, to_char(c.encoded_at at time zone 'Asia/Manila', 'YYYY-MM-DD') as encoded_on,
+      c.amount_collected::float8 as amount, c.program_id, coalesce(c.branch, '') as branch, coalesce(c.encoded_by_name, '') as encoded_by, coalesce(c.remittance_status, '') as remittance_status,
+      trim(concat_ws(' ', concat(m.surname, ','), m.first_name, m.middle_name)) as member_name
+    from collections c left join members m on m.member_id = c.member_id
+    where lower(coalesce(c.status, '')) = 'posted' and lower(trim(coalesce(c.remittance_method, ''))) = 'salary deduction'
+      and not exists (select 1 from payroll_adjustments a where a.collection_id = c.collection_id and a.status = 'active')
+    order by c.encoded_at desc limit 1000`);
+  const rows = (Array.isArray(result) ? result : (result as { rows?: unknown[] }).rows ?? []) as Array<Record<string, unknown>>;
+  if (!rows.length) return [];
+  const programs = await getPrograms();
+  return rows.map((row) => {
+    const program = programs.find((item) => item.id === text(row.program_id));
+    return {
+      collectionId: text(row.collection_id), orNumber: text(row.or_number), orDate: text(row.or_date), encodedOn: text(row.encoded_on), amount: num(row.amount),
+      programId: text(row.program_id), program: program ? `${program.code} - ${program.name}` : text(row.program_id), memberName: text(row.member_name).replace(/,$/, ""),
+      branch: text(row.branch), encodedBy: text(row.encoded_by), remittanceStatus: text(row.remittance_status),
+    };
+  });
+}
+
+/** Words of a name, lowercase letters only: "FERNANDEZ, YMAN REY" and "Fernandez Yman Rey" give the same words. */
+const nameWords = (value: string) => value.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").split(/[^a-z]+/).filter((word) => word.length > 1);
+/** The same person when the surname and a first name agree (middle names and initials may differ). */
+export function sameName(employee: string, member: string) {
+  const [a, b] = [nameWords(employee), nameWords(member)];
+  if (!a.length || !b.length || a[0] !== b[0]) return false;
+  return a.slice(1).some((word) => b.slice(1).includes(word));
+}
+
+/** Suggests, for each waiting deduction, the unlinked Salary deduction Collections it can be linked to. */
+export function withSuggestions(deductions: ProgramDeduction[], collections: SalaryCollection[]): ProgramDeduction[] {
+  return deductions.map((item) => item.collectionId ? item : {
+    ...item,
+    suggestions: collections.filter((collection) => (!item.programId || collection.programId === item.programId) && Math.round(collection.amount * 100) === Math.round(item.amount * 100) && sameName(item.employeeName, collection.memberName)).slice(0, 3),
+  });
+}
 
 export async function getProgramDeductions(db: Queryable = currentDb()): Promise<ProgramDeduction[]> {
   const rows = await db.select({ adjustment: adjustmentsTable, run: runsTable, orNumber: schema.collections.or_number })

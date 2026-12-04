@@ -5,6 +5,7 @@ import { FormEvent, Fragment, useCallback, useEffect, useMemo, useState } from "
 import { createPortal } from "react-dom";
 import { Banknote, CalendarRange, Calculator, Download, FileText, Link2, MinusCircle, PlusCircle, Printer, Users, Wallet, X } from "lucide-react";
 
+import { ExportButtons } from "@/components/export-buttons";
 import { InlineRow } from "@/components/inline-panel";
 import { MetricTile } from "@/components/metric-tile";
 import { StatusBadge } from "@/components/status-badge";
@@ -21,11 +22,15 @@ import { useLiveRefresh } from "@/lib/use-live-refresh";
 import { formatDate as showDate } from "@/lib/date-format";
 import { manilaToday } from "@/lib/manila-date";
 import { formatPeso } from "@/lib/money";
+import type { ExportTable } from "@/lib/export-table";
 
 type Run = { id: string; periodFrom: string; periodTo: string; payDate: string; status: string; settings: PayrollSettings; employeeCount: number; grossTotal: number; deductionsTotal: number; netTotal: number; preparedByUserId: string; preparedByName: string; approvedByName: string; approvedAt: string; paidAt: string; cashAccount: string; paymentReference: string; cashTransactionId: string; branch: string; voidReason: string; remarks: string };
-type ProgramDeduction = { id: string; runId: string; periodFrom: string; periodTo: string; paidAt: string; employeeId: string; employeeName: string; programId: string; program: string; amount: number; reason: string; collectionId: string; orNumber: string; linkedAt: string; linkedBy: string };
-type Overview = { policy: PayrollSettings | null; programDeductions: ProgramDeduction[]; canManage: boolean; runs: Run[]; profiles: PayProfile[]; employees: Array<{ id: string; name: string; branch: string; roles: string[] }>; employeeBranches: Record<string, string>; cashAccounts: string[]; branches: string[]; adjustmentCategories: Record<Adjustment["kind"], string[]>; programs: Array<{ id: string; code: string; name: string; basePay: number }> };
-type Detail = { canManage: boolean; isAdministrator: boolean; currentUserId: string; run: Run; lines: PayrollLine[]; adjustments: Array<Adjustment & { status: string }>; totals: { gross: number; deductions: number; net: number } };
+type SalaryCollection = { collectionId: string; orNumber: string; orDate: string; encodedOn: string; amount: number; programId: string; program: string; memberName: string; branch: string; encodedBy: string; remittanceStatus: string };
+type ProgramDeduction = { id: string; runId: string; periodFrom: string; periodTo: string; paidAt: string; employeeId: string; employeeName: string; programId: string; program: string; amount: number; reason: string; collectionId: string; orNumber: string; linkedAt: string; linkedBy: string; suggestions?: SalaryCollection[] };
+type Overview = { policy: PayrollSettings | null; programDeductions: ProgramDeduction[]; salaryCollections?: SalaryCollection[]; canManage: boolean; runs: Run[]; profiles: PayProfile[]; employees: Array<{ id: string; name: string; branch: string; roles: string[] }>; employeeBranches: Record<string, string>; cashAccounts: string[]; branches: string[]; adjustmentCategories: Record<Adjustment["kind"], string[]>; programs: Array<{ id: string; code: string; name: string; basePay: number }> };
+type Detail = { canManage: boolean; isAdministrator: boolean; currentUserId: string; run: Run; lines: PayrollLine[]; adjustments: Array<Adjustment & { status: string }>; totals: { gross: number; deductions: number; net: number };
+  /** Each Company program deduction's linked Collection (December 4, 2026). */
+  deductionLinks?: Record<string, { orNumber: string; linkedBy: string; linkedAt: string }> };
 
 function currentHalfMonth() {
   const date = manilaToday(), [year, month, day] = date.split("-").map(Number);
@@ -108,6 +113,7 @@ export default function PayrollPage() {
 
     {!overview && !error && <p className="text-sm text-muted-foreground">Loading payroll...</p>}
     {overview && tab === "runs" && !detail && <ProgramDeductions overview={overview} busy={busy} onLink={(adjustmentId, orNumber) => act({ action: "linkDeduction", adjustmentId, orNumber }, orNumber ? `OR ${orNumber} linked; the deduction is settled.` : "Link removed; the deduction is waiting again.")} />}
+    {overview && tab === "runs" && !detail && <SalaryCollections collections={overview.salaryCollections ?? []} />}
     {overview && tab === "runs" && !detail && <RunsList overview={overview} busy={busy} onSavePolicy={(settings) => act({ action: "savePolicy", settings }, "Payroll policy saved.")} onOpen={(id) => void openRun(id).catch((failure) => setError(failure.message))}
       onCreate={(body) => act({ action: "create", ...body }, "Payroll draft created.", async (result) => { await openRun(String(result.id)); })} />}
     {overview && tab === "runs" && detail && <RunDetail overview={overview} detail={detail} busy={busy} error={error} onBack={() => setDetail(null)}
@@ -150,7 +156,12 @@ function ProgramDeductions({ overview, busy, onLink }: { overview: Overview; bus
                 <Input aria-label={`OR number for ${item.employeeName}`} className="h-8 w-32" placeholder="OR number" value={typed[item.id] ?? ""} onChange={(event) => setTyped((current) => ({ ...current, [item.id]: event.target.value }))} />
                 <Button type="submit" size="sm" disabled={busy || !(typed[item.id] ?? "").trim()}>Link</Button>
               </form>
-            : <span className="text-xs text-amber-700">Waiting</span>}</td>
+            : <span className="text-xs text-amber-700">Waiting</span>}
+            {/* Suggested (December 4, 2026): an unlinked Salary deduction Collection of the same program, amount and person. */}
+            {!item.collectionId && overview.canManage && (item.suggestions ?? []).map((match) => <div key={match.collectionId} className="mt-1.5 flex flex-wrap items-center gap-2 rounded-md border border-dashed border-primary/40 bg-primary/5 px-2 py-1 text-xs">
+              <span>Suggested: <strong>OR {match.orNumber}</strong> · {match.memberName} · {showDate(match.orDate || match.encodedOn)}</span>
+              <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs" disabled={busy} onClick={() => void onLink(item.id, match.orNumber)}>Link</Button>
+            </div>)}</td>
         </tr>)}</tbody>
       </table></div>}
     </CardContent>
@@ -292,7 +303,9 @@ function RunDetail({ overview, detail, busy, error, onBack, act }: { overview: O
   return <div className="space-y-6">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div><Button type="button" variant="ghost" onClick={onBack}>← All payroll runs</Button></div>
-      <div className="flex flex-wrap items-center gap-2"><span className="font-mono text-sm">{run.id}</span><StatusBadge status={run.status} /></div>
+      <div className="flex flex-wrap items-center gap-2"><span className="font-mono text-sm">{run.id}</span><StatusBadge status={run.status} />
+        {/* The whole payroll register, PDF, CSV and Print (owner, December 4, 2026; lib/export-table.ts). */}
+        <ExportButtons disabled={!lines.length} build={() => payrollRegister(run, lines, adjustments, detail.deductionLinks ?? {})} /></div>
     </div>
 
     <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
@@ -381,7 +394,7 @@ function RunDetail({ overview, detail, busy, error, onBack, act }: { overview: O
       <CardContent>
         <div className="divide-y rounded-lg border">
           {shownAdjustments.map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
-            <span><StatusBadge status={item.kind} tone={item.kind === "Addition" ? "success" : "danger"} /> <strong className="ml-1">{lines.find((line) => line.employeeId === item.employeeId)?.employeeName ?? item.employeeId}</strong> · {item.category}<span className="block text-xs text-muted-foreground">{item.reason}</span></span>
+            <span><StatusBadge status={item.kind} tone={item.kind === "Addition" ? "success" : "danger"} /> <strong className="ml-1">{lines.find((line) => line.employeeId === item.employeeId)?.employeeName ?? item.employeeId}</strong> · {item.category}<span className="block text-xs text-muted-foreground">{item.reason}</span>{item.category === COMPANY_PROGRAM_CATEGORY && <DeductionLink link={detail.deductionLinks?.[item.id]} paid={run.status === "Paid"} />}</span>
             <span className="flex items-center gap-3"><strong className="tabular-nums">{item.kind === "Addition" ? "+" : "−"}{formatPeso(item.amount)}</strong>{draft && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void act({ action: "removeAdjustment", adjustmentId: item.id }, "Adjustment removed.")}>Remove</Button>}</span>
           </div>)}
           {!adjustments.length && <p className="p-3 text-sm text-muted-foreground">No bonuses or deductions. Use Adjust on an employee to add one with a reason.</p>}
@@ -555,4 +568,81 @@ function PayRates({ overview, busy, onSave }: { overview: Overview; busy: boolea
       </CardContent>
     </Card>
   </div>;
+}
+
+/** Where a Company program deduction stands with its Collection, on the payroll itself (owner, December 4, 2026). */
+function DeductionLink({ link, paid }: { link?: { orNumber: string; linkedBy: string; linkedAt: string }; paid: boolean }) {
+  if (link) return <span className="block text-xs font-medium text-emerald-700 dark:text-emerald-400">Linked to OR {link.orNumber}{link.linkedBy ? ` by ${link.linkedBy}` : ""}{link.linkedAt ? ` · ${showDate(link.linkedAt)}` : ""}</span>;
+  return <span className="block text-xs text-amber-700 dark:text-amber-400">{paid ? "Waiting for a Collection: link its OR on the Payroll page" : "Linked to its Collection once this payroll is paid"}</span>;
+}
+
+/** The payroll register of a run, every employee and every adjustment, for PDF, CSV and Print (lib/export-table.ts). */
+function payrollRegister(run: Run, lines: PayrollLine[], adjustments: Adjustment[], links: Record<string, { orNumber: string }>): ExportTable {
+  const rows = lines.map((line) => ({ line, total: lineTotals(line, adjustments) }));
+  const sum = (pick: (row: (typeof rows)[number]) => number) => Math.round(rows.reduce((total, row) => total + pick(row), 0) * 100) / 100;
+  const nameOf = (id: string) => lines.find((line) => line.employeeId === id)?.employeeName ?? id;
+  return {
+    title: "Payroll Register", fileName: `payroll-${run.periodFrom}-to-${run.periodTo}`,
+    meta: [["Pay period", `${showDate(run.periodFrom)} to ${showDate(run.periodTo)}`], ["Payroll", run.id], ["Pay date", run.payDate ? showDate(run.payDate) : "-"], ["Status", run.status],
+      ["Prepared by", run.preparedByName || "-"], ["Approved by", run.approvedByName || "-"], ...(run.status === "Paid" ? [["Paid from", `${run.cashAccount}${run.paymentReference ? ` (ref ${run.paymentReference})` : ""}`] as [string, string]] : [])],
+    sections: [{
+      heading: `Employees (${lines.length})`,
+      columns: [{ label: "Employee", width: 2.2 }, { label: "Days", format: "number", width: 0.6 }, { label: "Base pay", format: "money" }, { label: "Overtime", format: "money" }, { label: "Late / UT", format: "money" },
+        { label: "Absences", format: "money" }, { label: "Commission", format: "money" }, { label: "Additions", format: "money" }, { label: "Deductions", format: "money" }, { label: "Net pay", format: "money", width: 1.2 }],
+      rows: rows.map(({ line, total }) => [line.employeeName, line.daysPaid, line.basePay, line.overtimePay, -(line.lateDeduction + line.undertimeDeduction), -line.absenceDeduction, line.commission, total.additions, -total.adjustmentDeductions, total.net]),
+      totals: ["TOTAL", "", sum((row) => row.line.basePay), sum((row) => row.line.overtimePay), -sum((row) => row.line.lateDeduction + row.line.undertimeDeduction), -sum((row) => row.line.absenceDeduction), sum((row) => row.line.commission), sum((row) => row.total.additions), -sum((row) => row.total.adjustmentDeductions), sum((row) => row.total.net)],
+    }, {
+      heading: `Adjustments (${adjustments.length})`, empty: "No additions or deductions.",
+      columns: [{ label: "Employee", width: 1.8 }, { label: "Type", width: 0.8 }, { label: "Category", width: 1.4 }, { label: "Reason", width: 2.6 }, { label: "Amount", format: "money" }],
+      rows: adjustments.map((item) => [nameOf(item.employeeId), item.kind, item.category, `${item.reason}${item.category === COMPANY_PROGRAM_CATEGORY && links[item.id] ? ` (OR ${links[item.id].orNumber})` : ""}`, item.kind === "Addition" ? item.amount : -item.amount]),
+    }],
+    signatures: ["Prepared by", "Checked by", "Approved by"],
+  };
+}
+
+/**
+ * Collections paid by Salary deduction that no Company program deduction is linked to (owner, December 4, 2026): encoded
+ * but not yet matched to a paid payroll, or deducted outside the payroll. Filter by the date encoded; PDF, CSV, Print.
+ */
+function SalaryCollections({ collections }: { collections: SalaryCollection[] }) {
+  const [from, setFrom] = useState(""), [to, setTo] = useState(""), [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
+  const shown = collections.filter((item) => (!from || item.encodedOn >= from) && (!to || item.encodedOn <= to) && (!query || `${item.memberName} ${item.orNumber} ${item.program} ${item.branch}`.toLowerCase().includes(query)));
+  const total = Math.round(shown.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
+  if (!collections.length) return null;
+  return <Card>
+    <CardHeader className="pb-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <CardTitle className="flex items-center gap-2 text-base"><Wallet className="size-4 text-primary" />Salary deduction Collections without a payroll deduction ({shown.length})</CardTitle>
+        <ExportButtons disabled={!shown.length} build={() => ({
+          title: "Salary deduction Collections without a payroll deduction", fileName: `salary-deduction-collections-${manilaToday()}`,
+          meta: [["Encoded", from || to ? `${from ? showDate(from) : "start"} to ${to ? showDate(to) : "today"}` : "All dates"], ["Total", formatPeso(total)]],
+          sections: [{ columns: [{ label: "Member (employee)", width: 2 }, { label: "Program", width: 1.6 }, { label: "OR", width: 0.9 }, { label: "OR date" }, { label: "Encoded" }, { label: "Branch" }, { label: "Encoded by", width: 1.3 }, { label: "Slip", width: 1.1 }, { label: "Amount", format: "money" }],
+            rows: shown.map((item) => [item.memberName, item.program, item.orNumber, item.orDate, item.encodedOn, item.branch, item.encodedBy, item.remittanceStatus, item.amount]),
+            totals: ["TOTAL", "", "", "", "", "", "", "", total] }],
+        })} />
+      </div>
+      <p className="text-xs text-muted-foreground">Paid by Salary deduction on Collections, but no Company program deduction on a paid payroll is linked to them yet. Add the deduction to the payroll and link the OR above, or check them against a payroll done outside the system.</p>
+    </CardHeader>
+    <CardContent className="space-y-3">
+      <div className="flex flex-wrap gap-2">
+        <Input className="h-9 min-w-56 flex-1" placeholder="Search member, OR, program, branch" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search" />
+        <label className="flex items-center gap-1 text-sm text-muted-foreground">Encoded<Input type="date" className="h-9 w-auto" value={from} onChange={(event) => setFrom(event.target.value)} aria-label="Encoded from" />to<Input type="date" className="h-9 w-auto" value={to} onChange={(event) => setTo(event.target.value)} aria-label="Encoded to" /></label>
+      </div>
+      <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[860px] text-sm">
+        <thead className="bg-muted/50 text-left"><tr>{["Member (employee)", "Program", "OR", "Encoded", "Encoded by", "Slip", "Amount"].map((header) => <th key={header} className="p-2.5">{header}</th>)}</tr></thead>
+        <tbody>{shown.map((item) => <tr key={item.collectionId} className="border-t">
+          <td className="p-2.5 font-medium">{item.memberName}<div className="text-xs text-muted-foreground">{item.branch}</div></td>
+          <td className="p-2.5">{item.program}</td>
+          <td className="p-2.5">{item.orNumber}<div className="text-xs text-muted-foreground">{item.orDate ? showDate(item.orDate) : ""}</div></td>
+          <td className="p-2.5">{showDate(item.encodedOn)}</td>
+          <td className="p-2.5">{item.encodedBy}</td>
+          <td className="p-2.5"><StatusBadge status={item.remittanceStatus || "—"} /></td>
+          <td className="p-2.5 tabular-nums">{formatPeso(item.amount)}</td>
+        </tr>)}
+          {!shown.length && <tr><td colSpan={7} className="p-6 text-center text-muted-foreground">None match.</td></tr>}</tbody>
+        {shown.length > 0 && <tfoot><tr className="border-t font-semibold"><td className="p-2.5" colSpan={6}>Total</td><td className="p-2.5 tabular-nums">{formatPeso(total)}</td></tr></tfoot>}
+      </table></div>
+    </CardContent>
+  </Card>;
 }
