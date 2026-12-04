@@ -148,6 +148,7 @@ export function FidelityMonitoring() {
   // Filters (owner, October 16, 2026): employee, branch, role, employment status and Fidelity standing narrow the
   // balances and the history; dates, type and status narrow the history (and the period totals).
   const [filters, setFilters] = useState(emptyFilters);
+  const [tab, setTab] = useState<"monitoring" | "summary">("monitoring");
   const set = (key: keyof Filters) => (value: string) => setFilters((current) => ({ ...current, [key]: value }));
   const masId = filters.masId;
   const [busy, setBusy] = useState(false);
@@ -253,13 +254,19 @@ export function FidelityMonitoring() {
     </header>
     {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {message && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">{message}</p>}
+    {/* Two tabs (owner, December 4, 2026): the balances and history, and the Fidelity Bond summary by year. */}
+    <div className="inline-flex w-fit rounded-lg border bg-background p-0.5" role="tablist" aria-label="Fidelity view">
+      {([["monitoring", "Balances & history"], ["summary", "Fidelity Bond summary"]] as const).map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={tab === value}
+        className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${tab === value ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
+        onClick={() => setTab(value)}>{label}</button>)}
+    </div>
     {data && <>
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+      {tab === "monitoring" && <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <MetricTile tone="brand" icon={Users} label="MAS accounts" value={String(accounts.length)} />
         <MetricTile tone="success" icon={PiggyBank} label="Current balances" value={formatPeso(total)} />
         <MetricTile tone="warning" icon={Clock3} label="Pending" value={formatPeso(pending)} detail="Awaiting remittance approval" />
         <MetricTile tone="teal" icon={CheckCircle2} label="With excess" value={String(accounts.filter((item) => item.excess > 0).length)} detail={formatPeso(accounts.reduce((sum, item) => sum + item.excess, 0))} />
-      </div>
+      </div>}
       <Card><CardContent className="space-y-3 p-4">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="space-y-1 text-sm sm:col-span-2">Employee
@@ -271,17 +278,22 @@ export function FidelityMonitoring() {
           <Choice label="Employment" value={filters.employment} onChange={set("employment")} all="Any" options={options.employment} />
           <Choice label="Fidelity status" value={filters.standing} onChange={set("standing")} all="Any" options={STANDINGS} />
           <Choice label="Balance" value={filters.balance} onChange={set("balance")} all="Everyone" options={[["with", "With savings or pending"], ["none", "No savings yet"]]} />
-          <label className="space-y-1 text-sm">History from<input type="date" className={field} value={filters.from} max={filters.to || undefined} onChange={(event) => set("from")(event.target.value)} /></label>
-          <label className="space-y-1 text-sm">History to<input type="date" className={field} value={filters.to} min={filters.from || undefined} onChange={(event) => set("to")(event.target.value)} /></label>
-          <Choice label="History type" value={filters.type} onChange={set("type")} all="All types" options={options.types} />
-          <Choice label="History status" value={filters.status} onChange={set("status")} all="All statuses" options={options.statuses} />
+          {/* The history filters narrow only the history, so the summary tab (every year) leaves them out. */}
+          {tab === "monitoring" && <>
+            <label className="space-y-1 text-sm">History from<input type="date" className={field} value={filters.from} max={filters.to || undefined} onChange={(event) => set("from")(event.target.value)} /></label>
+            <label className="space-y-1 text-sm">History to<input type="date" className={field} value={filters.to} min={filters.from || undefined} onChange={(event) => set("to")(event.target.value)} /></label>
+            <Choice label="History type" value={filters.type} onChange={set("type")} all="All types" options={options.types} />
+            <Choice label="History status" value={filters.status} onChange={set("status")} all="All statuses" options={options.statuses} />
+          </>}
         </div>
         <div className="flex flex-wrap items-center gap-3 text-sm">
           {filtered && <Button type="button" size="sm" variant="outline" onClick={() => setFilters(emptyFilters)}>Clear filters</Button>}
-          <span className="text-muted-foreground">{accounts.length} of {data.accounts.length} employees · {transactions.length} history entr{transactions.length === 1 ? "y" : "ies"}{filters.from || filters.to ? ` · in the period: ${formatPeso(periodIn)} saved (approved), ${formatPeso(periodOut)} paid out` : ""}</span>
+          <span className="text-muted-foreground">{accounts.length} of {data.accounts.length} employees{tab === "monitoring" ? ` · ${transactions.length} history entr${transactions.length === 1 ? "y" : "ies"}${filters.from || filters.to ? ` · in the period: ${formatPeso(periodIn)} saved (approved), ${formatPeso(periodOut)} paid out` : ""}` : ""}</span>
         </div>
         {!data.accounts.length && <p className="text-xs text-muted-foreground">Every active employee can hand over Fidelity with a remittance and appears here; none are registered yet.</p>}
       </CardContent></Card>
+      {tab === "summary" && <YearSummary accounts={accounts} transactions={data.transactions} />}
+      {tab === "monitoring" && <>
       <Card>
         <CardHeader><CardTitle>MAS balances</CardTitle></CardHeader>
         <CardContent>
@@ -343,7 +355,6 @@ export function FidelityMonitoring() {
           </div>
         </CardContent>
       </Card>
-      <YearSummary accounts={accounts} transactions={data.transactions} />
       <Card>
         <CardHeader><CardTitle>Fidelity history</CardTitle></CardHeader>
         <CardContent>
@@ -367,6 +378,7 @@ export function FidelityMonitoring() {
           </div>
         </CardContent>
       </Card>
+      </>}
     </>}
   </section>;
 }
