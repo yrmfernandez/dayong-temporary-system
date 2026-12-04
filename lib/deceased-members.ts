@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
-import { getDb, inTransaction, schema } from "@/lib/db";
+import { currentDb, getDb, inTransaction, schema } from "@/lib/db";
 import {
   DECEASED_CLAIMS, DECEASED_FILE_TYPES, DECEASED_REQUIREMENTS, DECEASED_SERVICES, MAX_DECEASED_FILE_BYTES, MAX_DECEASED_FILES,
   type DeceasedFile, type DeceasedRecord, type DeceasedReview,
@@ -53,6 +53,7 @@ const toRecord = (row: typeof claims.$inferSelect, attached: DeceasedFile[] = []
   claims: Array.isArray(row.claims_json) ? row.claims_json : [], claimsOther: text(row.claims_other),
   service: text(row.service), serviceOther: text(row.service_other), fullPaymentAmount: row.full_payment_amount === null ? null : Number(row.full_payment_amount),
   dateOfRelease: text(row.date_of_release), remarks: text(row.remarks),
+  fullPaymentPaidBy: text(row.full_payment_paid_by), fullPaymentReference: text(row.full_payment_reference), fullPaymentOn: text(row.full_payment_on),
   status: row.status === "Removed" ? "Removed" : "Active", removedReason: text(row.removed_reason), removedAt: text(row.removed_at),
   addedAt: text(row.encoded_at), updatedAt: text(row.updated_at),
   reviewStatus: (["Pending", "Confirmed", "Rejected"].includes(row.review_status) ? row.review_status : "Pending") as DeceasedReview,
@@ -176,10 +177,89 @@ export async function deceasedFields(input: Record<string, unknown>, own: { name
     requirements_json: requirements.picked, requirements_other: requirements.other || null,
     claims_json: given.picked, claims_other: given.other || null,
     service, service_other: serviceOther,
-    full_payment_amount: converted ? amount(input.fullPaymentAmount, "Amount of full payment") : null,
+    ...fullPaymentFields(converted ? amount(input.fullPaymentAmount, "Amount of full payment") : null, input),
     date_of_release: dateOfRelease || null, remarks: text(input.remarks).slice(0, 1000) || null,
   } satisfies Partial<typeof claims.$inferInsert>;
 }
+
+/**
+ * The full payment and how it was paid (owner, December 4, 2026). Paid by blank or Cash is cash; another method needs
+ * its reference. Nothing is kept for a record not converted or without an amount.
+ */
+function fullPaymentFields(fullPayment: number | null, input: Record<string, unknown>) {
+  if (!fullPayment) return { full_payment_amount: fullPayment, full_payment_paid_by: null, full_payment_reference: null };
+  const paidBy = text(input.fullPaymentPaidBy).slice(0, 60), nonCash = Boolean(paidBy) && paidBy.toLowerCase() !== "cash";
+  const reference = text(input.fullPaymentReference).replace(/\s+/g, " ").slice(0, 100);
+  if (nonCash && !reference) throw new Error(`Enter the ${paidBy} reference no. of the full payment.`);
+  return { full_payment_amount: fullPayment, full_payment_paid_by: nonCash ? paidBy : null, full_payment_reference: nonCash ? reference : null };
+}
+
+/** Paid by must be an active bank or e-wallet method (Master Data); blank is cash. */
+async function assertPaidBy(paidBy: string | null) {
+  if (!paidBy) return;
+  const { getPaymentMethods } = await import("@/lib/remittance-methods");
+  const method = (await getPaymentMethods()).find((item) => item.status === "active" && item.name.toLowerCase() === paidBy.toLowerCase());
+  if (!method) throw new Error(`Paid by: ${paidBy} is not an active remittance method.`);
+  if (method.isCash) throw new Error(`Paid by: ${paidBy} is a cash method; leave Paid by on Cash.`);
+}
+
+/** Active bank and e-wallet methods, for the full payment's Paid by. */
+export async function fullPaymentMethods() {
+  const { getPaymentMethods } = await import("@/lib/remittance-methods");
+  return (await getPaymentMethods()).filter((item) => item.status === "active" && !item.isCash).map((item) => item.name);
+}
+
+type Money = { amount: number; paidBy: string; reference: string; on: string };
+const moneyOf = (row: Pick<typeof claims.$inferSelect, "status" | "full_payment_amount" | "full_payment_paid_by" | "full_payment_reference" | "full_payment_on">): Money | null =>
+  row.status === "Active" && Number(row.full_payment_amount) > 0 && row.full_payment_on
+    ? { amount: Number(row.full_payment_amount), paidBy: text(row.full_payment_paid_by), reference: text(row.full_payment_reference), on: text(row.full_payment_on) } : null;
+const sameMoney = (a: Money | null, b: Money | null) => (!a && !b) || Boolean(a && b && a.amount === b.amount && same(a.paidBy, b.paidBy) && a.reference === b.reference && a.on === b.on);
+
+/** Refuses a change to money in a report the audit approved (lib/daily-audit.ts reportLockProblem). */
+async function assertReportOpen(employeeId: string, money: Money | null) {
+  if (!money) return;
+  const { reportLockProblem } = await import("@/lib/daily-audit");
+  const problem = await reportLockProblem(employeeId, money.on);
+  if (problem) throw new Error(`The full payment of ₱${money.amount.toLocaleString("en-US", { minimumFractionDigits: 2 })} is in your report for ${money.on}. ${problem}`);
+}
+
+/**
+ * The record's own non-cash Bank Deposits record for a full payment by bank or e-wallet: made, changed or voided with
+ * the record, dated the report day, with the MAS and the reference. A cash full payment has none (it is cash on hand).
+ */
+async function writeFullPaymentDeposit(row: { claim_id: string; employee_id: string; employee_name: string | null; branch: string; mas_name: string | null; deceased_name: string; full_payment_deposit_id: string | null }, money: Money | null) {
+  const depositsTable = schema.bank_deposits;
+  if (row.full_payment_deposit_id) await currentDb().update(depositsTable).set({ status: "Voided", void_reason: `Deceased Members ${row.claim_id} changed` }).where(eq(depositsTable.deposit_id, row.full_payment_deposit_id));
+  let depositId: string | null = null;
+  if (money?.paidBy) {
+    const { addDeposit } = await import("@/lib/clerk-cash");
+    const saved = await addDeposit({ date: money.on, amount: money.amount, bankAccount: money.paidBy, transferType: money.paidBy, mas: text(row.mas_name), remarks: `Ref ${money.reference} · Deceased Members ${row.claim_id}: full payment, ${row.deceased_name}`, nonCash: true },
+      { employeeId: row.employee_id, name: text(row.employee_name), branch: row.branch });
+    depositId = saved.id;
+  }
+  await currentDb().update(claims).set({ full_payment_deposit_id: depositId }).where(eq(claims.claim_id, row.claim_id));
+}
+
+/**
+ * Full payments the clerk received (owner, December 4, 2026: the amount of full payment goes to the Entry Clerk's
+ * report), on or before `to`: active records converted to services with an amount, by the day it was first recorded.
+ * Cash ones are cash received; bank or e-wallet ones are with the bank or e-wallet receipts (lib/clerk-report.ts).
+ */
+export async function deceasedFullPayments(employeeId: string, to: string) {
+  try {
+    const rows = await currentDb().select({
+      id: claims.claim_id, name: claims.deceased_name, branch: claims.branch, mas: claims.mas_name, amount: claims.full_payment_amount,
+      paidBy: claims.full_payment_paid_by, reference: claims.full_payment_reference, on: sql<string>`${claims.full_payment_on}::text`,
+    }).from(claims).where(and(eq(claims.employee_id, employeeId), eq(claims.status, "Active"), eq(claims.converted_to_services, true), sql`${claims.full_payment_amount} > 0`, sql`${claims.full_payment_on} <= ${to}::date`))
+      .orderBy(asc(claims.full_payment_on), asc(claims.row_seq));
+    return rows.map((row) => ({ id: row.id, name: row.name, branch: row.branch, mas: text(row.mas), amount: Number(row.amount), paidBy: text(row.paidBy), reference: text(row.reference), date: text(row.on), cash: !text(row.paidBy) }));
+  } catch (error) {
+    // Before migration 0068 the columns do not exist yet: no full payments.
+    if (/full_payment_on|42703/.test(String((error as { code?: string })?.code ?? "") + String((error as Error)?.message ?? ""))) return [];
+    throw error;
+  }
+}
+export type DeceasedFullPayment = Awaited<ReturnType<typeof deceasedFullPayments>>[number];
 
 async function filesFor(ids: string[]) {
   if (!ids.length) return new Map<string, DeceasedFile[]>();
@@ -218,12 +298,20 @@ async function refuseDuplicate(fields: { deceased_name: string; date_of_death: s
 
 export async function addDeceased(clerk: { employeeId: string; name: string }, input: Record<string, unknown>) {
   const fields = await deceasedFields(input, await deceasedBranches(clerk.employeeId));
+  await assertPaidBy(fields.full_payment_paid_by);
   await refuseDuplicate(fields);
   const actor = getEncoder();
   const id = createReadableId("DEC");
-  await getDb().insert(claims).values({
-    ...fields, claim_id: id, employee_id: clerk.employeeId, employee_name: clerk.name, status: "Active", updated_at: actor.encodedAt,
-    encoded_by_user_id: actor.userId, encoded_by_employee_id: actor.employeeId, encoded_by_name: actor.name, encoded_at: actor.encodedAt,
+  // The full payment counts in the clerk's report of today, the day it is recorded (owner, December 4, 2026).
+  const fullPaymentOn = fields.full_payment_amount ? manilaToday() : null;
+  await inTransaction(async () => {
+    const values = {
+      ...fields, claim_id: id, employee_id: clerk.employeeId, employee_name: clerk.name, status: "Active", updated_at: actor.encodedAt, full_payment_on: fullPaymentOn,
+      encoded_by_user_id: actor.userId, encoded_by_employee_id: actor.employeeId, encoded_by_name: actor.name, encoded_at: actor.encodedAt,
+    };
+    await currentDb().insert(claims).values(values);
+    const money = moneyOf({ ...values, full_payment_amount: fields.full_payment_amount, full_payment_on: fullPaymentOn });
+    if (money?.paidBy) await writeFullPaymentDeposit({ ...values, full_payment_deposit_id: null }, money);
   });
   return withFiles(id);
 }
@@ -235,25 +323,52 @@ export async function updateDeceased(employeeId: string, id: string, input: Reco
   if (row.review_status === "Confirmed" && (text(fields.member_id) !== text(row.member_id) || fields.date_of_death !== text(row.date_of_death)))
     throw new Error("This record is confirmed, so its member and date of death stay. Ask Finance or an Administrator to reopen it to change them.");
   await refuseDuplicate(fields, row.claim_id);
+  // A full payment keeps the report day it was first recorded on; one added later counts today.
+  const before = moneyOf(row);
+  // Saved before December 4, 2026 (no day yet): kept out of the reports while the amount stays the same
+  // (scripts/backfill-deceased-full-payments.mts gives them their day).
+  const hadAmount = Number(row.full_payment_amount) > 0;
+  const legacy = hadAmount && !row.full_payment_on && Number(row.full_payment_amount) === fields.full_payment_amount;
+  const fullPaymentOn = !fields.full_payment_amount || legacy ? null : hadAmount && row.full_payment_on ? text(row.full_payment_on) : manilaToday();
+  const after = moneyOf({ status: "Active", full_payment_amount: fields.full_payment_amount, full_payment_paid_by: fields.full_payment_paid_by, full_payment_reference: fields.full_payment_reference, full_payment_on: fullPaymentOn });
+  const moneyChanged = !sameMoney(before, after) || (Boolean(before) && !same(row.branch, fields.branch));
+  if (moneyChanged) {
+    await assertReportOpen(employeeId, before);
+    await assertReportOpen(employeeId, after);
+    if (!same(before?.paidBy, after?.paidBy) || before?.reference !== after?.reference) await assertPaidBy(fields.full_payment_paid_by);
+  }
   // A rejected record goes back for confirmation once the clerk fixes it.
   const review = row.review_status === "Rejected" ? { review_status: "Pending", reviewed_by_employee_id: null, reviewed_by_name: null, reviewed_at: null } : {};
-  await getDb().update(claims).set({ ...fields, ...review, updated_at: getEncoder().encodedAt }).where(eq(claims.claim_id, row.claim_id));
+  await inTransaction(async () => {
+    await currentDb().update(claims).set({ ...fields, ...review, full_payment_on: fullPaymentOn, updated_at: getEncoder().encodedAt }).where(eq(claims.claim_id, row.claim_id));
+    if (moneyChanged || (row.full_payment_deposit_id && (!same(row.mas_name, fields.mas_name) || row.deceased_name !== fields.deceased_name)))
+      await writeFullPaymentDeposit({ ...row, ...fields }, after);
+  });
   return withFiles(row.claim_id);
 }
 
-/** Removes a record, with the reason (kept), or restores it. */
+/** Removes a record, with the reason (kept), or restores it. A full payment leaves or comes back to the clerk's report with it. */
 export async function setDeceasedRemoved(employeeId: string, id: string, removed: boolean, reason = "") {
   const row = await ownRecord(id, employeeId);
   const actor = getEncoder();
+  const money = moneyOf({ ...row, status: "Active" });
   if (removed) {
     if (row.status === "Removed") throw new Error("This record is already removed.");
     if (row.review_status === "Confirmed") throw new Error("This record is confirmed. Ask Finance or an Administrator to reopen it before removing it.");
     if (text(reason).length < 3) throw new Error("Say why the record is removed (encoded twice, wrong person...).");
-    await getDb().update(claims).set({ status: "Removed", removed_reason: text(reason).slice(0, 200), removed_at: actor.encodedAt, updated_at: actor.encodedAt }).where(eq(claims.claim_id, row.claim_id));
+    await assertReportOpen(employeeId, money);
+    await inTransaction(async () => {
+      await currentDb().update(claims).set({ status: "Removed", removed_reason: text(reason).slice(0, 200), removed_at: actor.encodedAt, updated_at: actor.encodedAt }).where(eq(claims.claim_id, row.claim_id));
+      if (row.full_payment_deposit_id) await writeFullPaymentDeposit(row, null);
+    });
   } else {
     if (row.status === "Active") throw new Error("This record is not removed.");
     await refuseDuplicate({ deceased_name: row.deceased_name, date_of_death: text(row.date_of_death) }, row.claim_id);
-    await getDb().update(claims).set({ status: "Active", removed_reason: null, removed_at: null, review_status: "Pending", reviewed_by_employee_id: null, reviewed_by_name: null, reviewed_at: null, updated_at: actor.encodedAt }).where(eq(claims.claim_id, row.claim_id));
+    await assertReportOpen(employeeId, money);
+    await inTransaction(async () => {
+      await currentDb().update(claims).set({ status: "Active", removed_reason: null, removed_at: null, review_status: "Pending", reviewed_by_employee_id: null, reviewed_by_name: null, reviewed_at: null, updated_at: actor.encodedAt }).where(eq(claims.claim_id, row.claim_id));
+      if (money?.paidBy) await writeFullPaymentDeposit(row, money);
+    });
   }
   return withFiles(row.claim_id);
 }

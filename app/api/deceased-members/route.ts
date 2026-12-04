@@ -1,15 +1,19 @@
 import { canAccessPath, canOverseeDeceased } from "@/lib/access-control";
 import { getSessionUser } from "@/lib/auth-server";
 import {
-  addDeceased, DECEASED_CLAIMS, DECEASED_REQUIREMENTS, DECEASED_SERVICES, deceasedBranches, deceasedFormOptions, deceasedMemberChoices,
+  addDeceased, DECEASED_CLAIMS, DECEASED_REQUIREMENTS, DECEASED_SERVICES, deceasedBranches, deceasedFormOptions, deceasedMemberChoices, fullPaymentMethods,
   listDeceased, reviewDeceased, setDeceasedRemoved, updateDeceased,
 } from "@/lib/deceased-members";
 import { withEncoder } from "@/lib/encoder-context";
+import { formatDate } from "@/lib/date-format";
 import { manilaToday } from "@/lib/manila-date";
 
 const noStore = { "Cache-Control": "private, no-store" };
 const failure = (error: unknown, fallback: string, status = 400) => Response.json({ success: false, message: error instanceof Error ? error.message : fallback }, { status });
 const denied = () => failure(null, "You do not have access to Deceased Members.", 403);
+/** Where the full payment went in the clerk's report (owner, December 4, 2026). */
+const fullPaymentNote = (record: { fullPaymentAmount: number | null; fullPaymentOn: string; fullPaymentPaidBy: string }) => !record.fullPaymentAmount || !record.fullPaymentOn ? ""
+  : ` The full payment of ₱${record.fullPaymentAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })} is in your report for ${formatDate(record.fullPaymentOn)}${record.fullPaymentPaidBy ? `, with the ${record.fullPaymentPaidBy} receipts (not cash)` : " as cash received"}.`;
 
 /**
  * Deceased Members (lib/deceased-members.ts).
@@ -34,14 +38,14 @@ export async function GET(request: Request) {
     }
     const canOversee = canOverseeDeceased(user);
     const view = canOversee && params.get("view") !== "mine" ? "all" : "mine";
-    const [records, options] = await Promise.all([
+    const [records, options, paymentMethods] = await Promise.all([
       listDeceased({ employeeId: view === "all" ? "" : user.employeeId, includeRemoved: params.get("removed") === "1" }),
-      deceasedFormOptions(own.names),
+      deceasedFormOptions(own.names), fullPaymentMethods(),
     ]);
     return Response.json({
       success: true, view, canOversee, me: user.employeeId, today: manilaToday(), records,
       branches: own.names, primaryBranch: own.primary, mas: options.mas, programs: options.programs,
-      requirements: DECEASED_REQUIREMENTS, claims: DECEASED_CLAIMS, services: DECEASED_SERVICES,
+      requirements: DECEASED_REQUIREMENTS, claims: DECEASED_CLAIMS, services: DECEASED_SERVICES, paymentMethods,
     }, { headers: noStore });
   } catch (error) { return failure(error, "Unable to load Deceased Members.", 500); }
 }
@@ -53,7 +57,7 @@ export const POST = withEncoder(async (request: Request) => {
     const body = await request.json() as Record<string, unknown>;
     const own = await deceasedBranches(user.employeeId);
     const record = await addDeceased({ employeeId: user.employeeId, name: own.name || user.name }, body);
-    return Response.json({ success: true, record, message: `${record.deceasedName} saved. Finance or an Administrator confirms it next${record.memberId ? "; the member is then marked Deceased" : ""}.` });
+    return Response.json({ success: true, record, message: `${record.deceasedName} saved. Finance or an Administrator confirms it next${record.memberId ? "; the member is then marked Deceased" : ""}.${fullPaymentNote(record)}` });
   } catch (error) { return failure(error, "Unable to save the record."); }
 });
 
@@ -66,7 +70,7 @@ export const PATCH = withEncoder(async (request: Request) => {
     switch (body.action) {
       case "update": {
         const record = await updateDeceased(user.employeeId, id, body);
-        return Response.json({ success: true, record, message: `${record.deceasedName} saved.` });
+        return Response.json({ success: true, record, message: `${record.deceasedName} saved.${fullPaymentNote(record)}` });
       }
       case "remove": {
         const record = await setDeceasedRemoved(user.employeeId, id, true, String(body.reason ?? ""));

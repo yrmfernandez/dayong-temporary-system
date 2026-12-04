@@ -3691,7 +3691,7 @@ test('an Entry Clerk report counts only what that clerk encoded, grouped like th
   assert.equal(report.summaryLabel, '3RD WEEKLY REPORT');
   assert.deepEqual(report.collection.rows.map((row) => [row.label, row.accounts, row.gross, row.incentives, row.net, row.fidelity, row.penalty]), [['Jun 15, 2026', 1, 350, 50, 300, 20, 0], ['Jun 16, 2026', 1, 700, 100, 600, 0, 50]], 'by date; the other clerk\'s COL-3 is not counted');
   assert.deepEqual([report.newSales.total.accounts, report.newSales.total.gross, report.newSales.total.incentives], [1, 500, 50]);
-  assert.deepEqual(report.cash, { cashBeg: 0, cashBegEdit: null, salesNet: 450, collectionNet: 900, fidelity: 20, penalty: 50, turnoverShortOver: 0, turnoverSettled: 0, wholeAmountAdded: 0, pendingCash: 0, pendingTyped: 0, pendingReceived: 0, pendingEncoded: 0, pendingClosed: 0, pendingStill: 0, totalCashIn: 1420, carries: false, carriedFrom: [], openingMissing: false, nonCashNet: 0, nonCashRecorded: 0, fidelityNonCash: 0, penaltyNonCash: 0, handoverNonCash: 0, turnoverNonCash: 0, pendingBank: 0, pendingBankStill: 0, totalNet: 1420, expenses: 100, forwardedToBank: 0, turnedOverToFinance: 0, totalCashOut: 100, remainingCashOnHand: 1320, totals: 1420 }, 'the penalty is cash in');
+  assert.deepEqual(report.cash, { cashBeg: 0, cashBegEdit: null, salesNet: 450, collectionNet: 900, fidelity: 20, penalty: 50, turnoverShortOver: 0, turnoverSettled: 0, wholeAmountAdded: 0, pendingCash: 0, pendingTyped: 0, pendingReceived: 0, pendingEncoded: 0, pendingClosed: 0, pendingStill: 0, totalCashIn: 1420, deceasedFullPayment: 0, deceasedFullPaymentNonCash: 0, carries: false, carriedFrom: [], openingMissing: false, nonCashNet: 0, nonCashRecorded: 0, fidelityNonCash: 0, penaltyNonCash: 0, handoverNonCash: 0, turnoverNonCash: 0, pendingBank: 0, pendingBankStill: 0, totalNet: 1420, expenses: 100, forwardedToBank: 0, turnedOverToFinance: 0, totalCashOut: 100, remainingCashOnHand: 1320, totals: 1420 }, 'the penalty is cash in');
   assert.deepEqual(report.masSummary.rows.map((row) => [row.name, row.sales.accounts, row.collections.accounts, row.collections.gross]), [['Maria', 1, 2, 1050]]);
   // Cash Beg is typed case by case (owner, October 13, 2026): the next week does not carry what was left.
   const next = await buildClerkReport('weekly', '2026-06-24', { employeeId: 'DPE-7', name: 'Clerk' });
@@ -7531,6 +7531,68 @@ test('Deceased Members: an Entry Clerk encodes records with checklists, services
   h.setUser(mas);
   assert.equal((await route.GET(new Request('http://localhost/api/deceased-members'))).status, 403, 'a MAS has no Deceased Members');
   assert.equal((await route.POST(request(base))).status, 403);
+});
+
+test('Deceased Members: the full payment for services goes to the Entry Clerk report the day it is recorded, cash or by bank (December 4, 2026)', async () => {
+  await seed('branches', [{ branch_id: 'BR-1', branch_name_code: 'Toril' }]);
+  await seed('employees', [{ employee_id: 'DPE-0002', full_name: 'Clerk One', primary_branch: 'Toril' }, { employee_id: 'DPE-0008', full_name: 'Mas Toril', primary_branch: 'Toril', operational_roles: 'MAS', employment_status: 'active' }]);
+  await seed('programs', [{ program_id: 'P1', program_code: 'A', program_name: 'Program A', base_pay: 350 }]);
+  const clerk = { userId: 'U2', employeeId: 'DPE-0002', name: 'Clerk One', roleNames: ['Entry Clerk'], permissions: {} };
+  const h = harness(clerk);
+  h.rows['Remittance Methods'] = [[], ['PMT-CASH', 'Cash', true, false, 'active'], ['PMT-GCASH', 'GCash', false, true, 'active']];
+  await h.sync();
+  const route = h.load('app/api/deceased-members/route.ts');
+  const post = async (body) => (await route.POST(request(body))).json();
+  const patch = async (body) => (await route.PATCH(request(body))).json();
+  const today = h.load('lib/manila-date.ts').manilaToday();
+  const { buildClerkReport } = h.load('lib/clerk-report.ts');
+  const cashOf = async () => (await buildClerkReport('daily', today, { employeeId: 'DPE-0002', name: 'Clerk One', branch: 'Toril' }, 'Toril')).cash;
+  const deposits = () => query("select amount::float8 as amount, non_cash, transfer_type, status, remarks from bank_deposits order by deposit_id");
+  const base = { masEmployeeId: 'DPE-0008', masName: 'Mas Toril', deceasedName: 'DELA CRUZ, JUAN', programId: 'P1', dateOfDeath: '2026-11-30', convertedToServices: 'yes', service: 'Full glass' };
+
+  assert.equal((await route.GET(new Request('http://localhost/api/deceased-members'))).status, 200);
+  const choices = await (await route.GET(new Request('http://localhost/api/deceased-members'))).json();
+  assert.deepEqual(choices.paymentMethods, ['GCash'], 'Paid by lists the active bank and e-wallet methods');
+  const before = await cashOf();
+  const saved = await post({ ...base, fullPaymentAmount: '25,000' });
+  assert.equal(saved.success, true, saved.message);
+  assert.match(saved.message, /in your report for .* as cash received/);
+  assert.deepEqual([saved.record.fullPaymentOn, saved.record.fullPaymentPaidBy], [today, ''], 'cash, counted today');
+  const cash = await cashOf();
+  assert.deepEqual([cash.deceasedFullPayment, cash.totalCashIn - before.totalCashIn, cash.remainingCashOnHand - before.remainingCashOnHand], [25000, 25000, 25000], 'cash received: Total Cash In and the cash on hand go up');
+  assert.deepEqual(await deposits(), [], 'a cash full payment has no Bank Deposits record');
+
+  assert.match((await patch({ action: 'update', id: saved.record.id, ...base, fullPaymentAmount: '25000', fullPaymentPaidBy: 'GCash' })).message, /reference no\. of the full payment/);
+  const bank = await patch({ action: 'update', id: saved.record.id, ...base, fullPaymentAmount: '24000', fullPaymentPaidBy: 'GCash', fullPaymentReference: '998877' });
+  assert.equal(bank.success, true, bank.message);
+  const byBank = await cashOf();
+  assert.deepEqual([byBank.deceasedFullPayment, byBank.deceasedFullPaymentNonCash, byBank.nonCashNet, byBank.totalCashIn], [0, 24000, 24000, before.totalCashIn], 'by GCash: with the bank receipts, not cash');
+  assert.deepEqual((await deposits()).map((item) => [item.amount, item.non_cash, item.transfer_type, item.status]), [[24000, true, 'GCash', 'Posted']], 'its own non-cash Bank Deposits record');
+  assert.match((await deposits())[0].remarks, /^Ref 998877 · Deceased Members DEC-/);
+
+  const notConverted = await patch({ action: 'update', id: saved.record.id, ...base, convertedToServices: 'no' });
+  assert.deepEqual([notConverted.record.fullPaymentAmount, notConverted.record.fullPaymentOn], [null, ''], 'not converted: no full payment');
+  assert.deepEqual((await deposits()).map((item) => item.status), ['Voided'], 'its record is voided');
+  assert.equal((await cashOf()).nonCashNet, 0);
+
+  const again = await patch({ action: 'update', id: saved.record.id, ...base, fullPaymentAmount: '20000' });
+  assert.equal((await cashOf()).deceasedFullPayment, 20000);
+  assert.equal((await patch({ action: 'remove', id: again.record.id, reason: 'Encoded twice' })).success, true);
+  assert.equal((await cashOf()).deceasedFullPayment, 0, 'a removed record leaves the report');
+  assert.equal((await patch({ action: 'restore', id: again.record.id })).success, true);
+  assert.equal((await cashOf()).deceasedFullPayment, 20000, 'restored: back in the report');
+
+  // An approved audit locks the day: the full payment cannot change any more.
+  await seed('daily_audits', [{ audit_id: 'AUD-1', report_date: today, employee_id: 'DPE-0002', employee_name: 'Clerk One', status: 'Approved', figures_json: {}, findings: '', result: 'Balanced' }]);
+  assert.match((await patch({ action: 'update', id: again.record.id, ...base, fullPaymentAmount: '1' })).message, /approved in the audit and locked/);
+  assert.match((await patch({ action: 'remove', id: again.record.id, reason: 'Mistake' })).message, /approved in the audit and locked/);
+  assert.equal((await patch({ action: 'update', id: again.record.id, ...base, fullPaymentAmount: '20000', remarks: 'Released' })).success, true, 'other fields still change');
+
+  // Saved before December 4, 2026 (no report day): out of the reports until the backfill gives it one; editing keeps it out.
+  await query("update deceased_claims set full_payment_on = null where claim_id = $1", [again.record.id]);
+  await query("delete from daily_audits");
+  const legacy = await patch({ action: 'update', id: again.record.id, ...base, fullPaymentAmount: '20000', remarks: 'Old record' });
+  assert.deepEqual([legacy.record.fullPaymentOn, (await cashOf()).deceasedFullPayment], ['', 0], 'an old record stays out while its amount is the same');
 });
 
 test('Deceased Members is in the sidebar for Administrators, Finance and Entry Clerks, kept when their pages were configured before it (November 26, 2026)', () => {

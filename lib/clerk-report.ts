@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 
 import { getCashBegEdits, getDeposits, getReportNotes, type BankDeposit } from "@/lib/clerk-cash";
 import { pendingFlow, pendingLeft, pendingLines, type PendingLine } from "@/lib/pending-cash";
+import { deceasedFullPayments } from "@/lib/deceased-members";
 import { getDb } from "@/lib/db";
 import { periodSpan, type AuditPeriod } from "@/lib/daily-audit";
 import type { ReportSpan } from "@/lib/report-periods";
@@ -100,6 +101,7 @@ const addTo = (line: ReportLine, entry: DayEntry) => {
   line.accounts += 1; line.gross = round(line.gross + entry.amount); line.incentives = round(line.incentives + entry.incentive);
   line.net = round(line.gross - line.incentives); line.fidelity = round(line.fidelity + entry.fidelity); line.penalty = round(line.penalty + entry.penalty);
 };
+const inPeriodOf = (day: string, start: string, end: string) => day >= start && day <= end;
 const sum = (entries: DayEntry[]) => { const line = empty("TOTAL"); for (const entry of entries) addTo(line, entry); return line; };
 
 /** Section rows: by MAS for a day, by date for a week, by week for a month, by month for a year. */
@@ -182,6 +184,8 @@ export async function cashHeldAtStart(employeeId: string, branch: string, start:
   const [cashNames, expenses, deposits] = await Promise.all([cashMethodNames(), expenses0, deposits0]);
   // Pending cash per MAS as cash flow (lib/pending-cash.ts pendingFlow): in when received, off when encoded or closed.
   const pendingSince = await pendingLines(employeeId, to);
+  // Full payments for deceased members' services received in cash (owner, December 4, 2026).
+  const fullPaid = (await deceasedFullPayments(employeeId, to)).filter((item) => item.cash);
   const [entries, slips, turnover] = from <= to
     ? await Promise.all([entryCashByDay(employeeId, from, to, cashNames), clerkFidelitySlips(employeeId, from, to), clerkTurnover(employeeId, from, to)])
     : [[], [], null];
@@ -191,7 +195,8 @@ export async function cashHeldAtStart(employeeId: string, branch: string, start:
       + slips.filter((item) => mine(item.branch) && within(item.date) && isCashMethod(item.paidBy || "Cash", cashNames)).reduce((acc, item) => acc + (Number(item.amount) || 0), 0)
       + (turnover?.encoded ?? []).filter((item) => mine(item.branch) && within(manilaDateOf(item.encodedAt))).reduce((acc, item) => acc + item.cashEffect, 0)
       + (turnover?.settled ?? []).filter((item) => mine(item.branch) && within(item.settledOn)).reduce((acc, item) => acc + item.settledCash, 0)
-      + deposits.filter((item) => !item.nonCash && mine(item.branch) && within(item.date)).reduce((acc, item) => acc + item.wholeAmountAdded, 0);
+      + deposits.filter((item) => !item.nonCash && mine(item.branch) && within(item.date)).reduce((acc, item) => acc + item.wholeAmountAdded, 0)
+      + fullPaid.filter((item) => mine(item.branch) && within(item.date)).reduce((acc, item) => acc + item.amount, 0);
     // GCash / bank lines of a cash handover came with the batch, not as cash (owner, December 2, 2026).
     const handoverLines = deposits.filter((item) => item.handoverClearingId && mine(item.branch) && within(item.date)).reduce((acc, item) => acc + item.amount, 0);
     const cashOut = handoverLines + expenses.filter((item) => mine(item.branch) && within(item.recordedOn)).reduce((acc, item) => acc + item.amount, 0)
@@ -216,6 +221,12 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
     getDeposits(clerk.employeeId, end), getReportNotes(clerk.employeeId, kind, start, branch, primary), getCashBegEdits(clerk.employeeId),
     clerkFidelitySlips(clerk.employeeId, start, end),
   ]);
+  /*
+   * Deceased Members (owner, December 4, 2026: "amount of full payment ... should go to entry clerks report"): the full
+   * payment for services is money the clerk received, on the day it was recorded. Cash is cash in; bank or e-wallet is
+   * with the bank or e-wallet receipts (its own non-cash Bank Deposits record holds the reference).
+   */
+  const fullPaymentsAll = (await deceasedFullPayments(clerk.employeeId, end)).filter((item) => inPeriodOf(item.date, start, end));
   // Turnover sheets short or over on the batches the clerk encoded, and cash that settled one (lib/turnover-variance.ts).
   const turnover = await clerkTurnover(clerk.employeeId, start, end, branch);
   const inPeriod = (day: string) => day >= start && day <= end;
@@ -235,7 +246,10 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
   const fidelityLaterNonCash = round(fidelitySlips.filter((item) => !item.cash).reduce((total, item) => total + item.amount, 0));
   // Branches whose report for the period has anything (entries, expenses, deposits, Fidelity slips): Audits list only
   // these (owner, October 19, 2026: an empty branch report is not shown).
-  const activeBranches = [...new Map([...encoded.map((entry) => entry.branch), ...expensesAll.filter((item) => inPeriod(item.recordedOn)).map((item) => item.branch), ...depositsAll.filter((item) => inPeriod(item.date)).map((item) => item.branch), ...fidelityAll.map((item) => item.branch)]
+  const fullPayments = fullPaymentsAll.filter((item) => sameBranch(item.branch));
+  const deceasedFullPayment = round(fullPayments.filter((item) => item.cash).reduce((total, item) => total + item.amount, 0));
+  const deceasedFullPaymentNonCash = round(fullPayments.filter((item) => !item.cash).reduce((total, item) => total + item.amount, 0));
+  const activeBranches = [...new Map([...encoded.map((entry) => entry.branch), ...fullPaymentsAll.map((item) => item.branch), ...expensesAll.filter((item) => inPeriod(item.recordedOn)).map((item) => item.branch), ...depositsAll.filter((item) => inPeriod(item.date)).map((item) => item.branch), ...fidelityAll.map((item) => item.branch)]
     .map(text).filter(Boolean).map((name) => [name.toLowerCase(), name])).values()].sort();
 
   const sales = entries.filter((entry) => entry.kind === "New Sale"), collections = entries.filter((entry) => entry.kind === "Collection");
@@ -293,7 +307,7 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
   const nonCashEntriesNet = netOf(nonCashEntries);
   // A short or over on a bank or e-wallet batch is money in the bank (owner, December 3, 2026), with the bank receipts.
   const turnoverNonCash = round(turnover.nonCashShortOver ?? 0);
-  const nonCashNet = round(nonCashEntriesNet + fidelityNonCash + penaltyNonCash + handoverNonCash + turnoverNonCash + pendingBank.net);
+  const nonCashNet = round(nonCashEntriesNet + fidelityNonCash + penaltyNonCash + handoverNonCash + turnoverNonCash + pendingBank.net + deceasedFullPaymentNonCash);
   const fidelity = round(partTotal("fidelity", true) + fidelityLater);
   // Penalties paid in cash are cash the clerk receives with the batch, so they count in.
   const penalty = partTotal("penalty", true);
@@ -305,7 +319,7 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
   const turnoverShortOver = round(turnover.shortOver), turnoverSettled = round(turnover.settledCash);
   // Remitted whole amount (owner, November 28, 2026): centavos the clerk added to remit whole pesos to Finance are cash in.
   const wholeAmountAdded = round(deposits.filter((item) => !item.nonCash).reduce((total, item) => total + item.wholeAmountAdded, 0));
-  const totalCashIn = round(cashBeg + salesCashNet + collectionCashNet + fidelity + penalty + turnoverShortOver + turnoverSettled + wholeAmountAdded + pendingCash - handoverNonCash);
+  const totalCashIn = round(cashBeg + salesCashNet + collectionCashNet + fidelity + penalty + turnoverShortOver + turnoverSettled + wholeAmountAdded + pendingCash + deceasedFullPayment - handoverNonCash);
   const expenseTotal = round(expenses.reduce((total, item) => total + item.amount, 0));
   const depositTotal = round(deposits.reduce((total, item) => total + item.amount, 0));
   // Cash Flow records marked non-cash (a bank or e-wallet payment kept for its details) take no cash out.
@@ -357,6 +371,8 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
     ].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id)),
     cash: {
       cashBeg, cashBegEdit: carried && (carried.counts.length || start !== CARRY_START) ? null : typedCashBeg, salesNet: salesCashNet, collectionNet: collectionCashNet, fidelity, penalty, turnoverShortOver, turnoverSettled, wholeAmountAdded, pendingCash, pendingTyped: notes.pendingCash, pendingReceived: pendingMoves.received, pendingEncoded: pendingMoves.encoded, pendingClosed: pendingMoves.closed, pendingStill, totalCashIn,
+      /** Full payments for deceased members' services (Deceased Members), cash received; the bank or e-wallet ones are in nonCashNet. */
+      deceasedFullPayment, deceasedFullPaymentNonCash,
       /** From CARRY_START: Cash Beg is the cash held at the start (carried from these confirmed counts); openingMissing: no count confirmed yet. */
       carries, carriedFrom: carried?.counts.map((count) => ({ id: count.id, branch: count.branch, date: count.date, amount: count.amount })) ?? [], openingMissing: carries && !carried?.counts.length,
       /** Bank and e-wallet payments (not cash), and Cash Flow records marked non-cash: shown, not counted. */
@@ -372,6 +388,8 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
       expenses: expenseTotal, forwardedToBank, turnedOverToFinance, totalCashOut, remainingCashOnHand: round(totalCashIn - totalCashOut), totals: totalCashIn,
     },
     notes,
+    /** Each full payment for a deceased member's services in the period (Deceased Members, December 4, 2026). */
+    fullPayments: fullPayments.map((item) => ({ ...item, when: whenLabel(kind, item.date, weeks) })),
     /** Pending cash per MAS (from CARRY_START), as of the end of the report's last day. */
     pending: pendingList.map((line) => ({ ...line, when: whenLabel(kind, line.receivedOn, weeks) })),
     /** Each turnover difference behind the two cash lines, and the ones still open (they stop the audit approval). */

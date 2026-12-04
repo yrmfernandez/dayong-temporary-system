@@ -798,6 +798,16 @@ export const deceased_claims = pgTable("deceased_claims", {
   service: text(),
   service_other: text(),
   full_payment_amount: money("full_payment_amount"),
+  /**
+   * The full payment is money the clerk receives (owner, December 4, 2026): it counts in the clerk's report of
+   * full_payment_on, the day it was first recorded. Paid by: blank is cash (cash on hand); a bank or e-wallet method,
+   * with its reference, goes with the bank or e-wallet receipts and has its own non-cash Bank Deposits record
+   * (full_payment_deposit_id), changed or voided with the record (lib/deceased-members.ts).
+   */
+  full_payment_paid_by: text(),
+  full_payment_reference: text(),
+  full_payment_on: day("full_payment_on"),
+  full_payment_deposit_id: text(),
   date_of_release: day("date_of_release"),
   remarks: text(),
   /**

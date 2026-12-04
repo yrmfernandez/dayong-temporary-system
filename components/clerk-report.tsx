@@ -293,6 +293,9 @@ export function ClerkReport({ kind, review = false, employeeId: fixedEmployee, d
                 {report.cash.pendingReceived !== 0 && <Cash label="Pending cash received (per MAS)" value={report.cash.pendingReceived} />}
                 {report.cash.pendingEncoded !== 0 && <Cash label="Less: pending cash now encoded" value={-report.cash.pendingEncoded} />}
                 {report.cash.pendingClosed !== 0 && <Cash label="Less: pending cash closed" value={-report.cash.pendingClosed} />}
+                {/* Full payments for deceased members' services, received in cash (Deceased Members, December 4, 2026). */}
+                {(report.cash.deceasedFullPayment ?? 0) !== 0 && <Cash label="Deceased: full payment for services" value={report.cash.deceasedFullPayment} />}
+                {(report.fullPayments ?? []).length > 0 && <p className="text-right text-[11px] text-muted-foreground">{fullPaymentNames(report)}</p>}
                 {report.cash.nonCashNet !== 0 && <p className="flex justify-between gap-6 text-xs font-semibold"><span>Total Net (all inflows, cash + non-cash)</span><span className="w-28 text-right">{money(report.cash.totalNet)}</span></p>}
                 <Cash label="Total Cash In" value={report.cash.totalCashIn} color={tone.cashIn} strong />
                 <div className="h-2" />
@@ -678,6 +681,12 @@ function financeLabel(item: Report["deposits"][number]) {
   return "";
 }
 
+/** The deceased members whose full payment is on the report, with how it was paid (Deceased Members, December 4, 2026). */
+function fullPaymentNames(report: Report, cashOnly = false) {
+  const list = (report.fullPayments ?? []).filter((item) => !cashOnly || item.cash);
+  return list.map((item) => `${item.name} ${money(item.amount)}${item.cash ? "" : ` (${item.paidBy}, not cash)`}`).join("; ");
+}
+
 function CashPosition({ report, giveToFinance }: { report: Report; giveToFinance: (() => void) | null }) {
   const cash = report.cash;
   const receipts = Math.round((cash.totalCashIn - cash.cashBeg) * 100) / 100;
@@ -717,6 +726,7 @@ function CashPosition({ report, giveToFinance }: { report: Report; giveToFinance
       {cash.pendingReceived !== 0 && line("Cash received, not yet recorded", cash.pendingReceived, "pending cash per MAS received in the period")}
       {cash.pendingEncoded !== 0 && line("Less: pending cash now encoded", -cash.pendingEncoded, "received earlier, in the entries above")}
       {cash.pendingClosed !== 0 && line("Less: pending cash closed", -cash.pendingClosed, "returned to the MAS, typed wrong or encoded elsewhere")}
+      {(cash.deceasedFullPayment ?? 0) !== 0 && line("Full payment for deceased members' services", cash.deceasedFullPayment, fullPaymentNames(report, true))}
       {total("Total cash receipts", receipts)}
       {total("Total cash available", cash.totalCashIn, tone.cashIn, "opening balance + total receipts")}
 
@@ -741,6 +751,7 @@ function CashPosition({ report, giveToFinance }: { report: Report; giveToFinance
         {(cash.fidelityNonCash !== 0 || cash.penaltyNonCash !== 0) && <p className="flex justify-between gap-3 pl-3"><span>of which Fidelity and penalty</span><span className="tabular-nums">{money(Math.round((cash.fidelityNonCash + cash.penaltyNonCash) * 100) / 100)}</span></p>}
         {(cash.turnoverNonCash ?? 0) !== 0 && <p className="flex justify-between gap-3 pl-3"><span>of which short / over on bank or e-wallet batches</span><span className="tabular-nums">{money(cash.turnoverNonCash)}</span></p>}
         {(cash.pendingBank ?? 0) !== 0 && <p className="flex justify-between gap-3 pl-3"><span>of which pending bank or e-wallet (to be encoded)</span><span className="tabular-nums">{money(cash.pendingBank)}</span></p>}
+        {(cash.deceasedFullPaymentNonCash ?? 0) !== 0 && <p className="flex justify-between gap-3 pl-3"><span>of which full payment for deceased members&apos; services</span><span className="tabular-nums">{money(cash.deceasedFullPaymentNonCash)}</span></p>}
         <p className="flex justify-between gap-3 border-t pt-0.5 font-semibold text-foreground"><span>Total net (all inflows, cash + non-cash)</span><span className="tabular-nums">{money(cash.totalNet)}</span></p>
         {cash.nonCashRecorded !== 0 && <p className="flex justify-between gap-3 pt-1"><span>Non-cash transfers recorded</span><span className="tabular-nums">{money(cash.nonCashRecorded)}</span></p>}
       </div>}

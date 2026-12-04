@@ -27,13 +27,15 @@ type Data = {
   success: boolean; message?: string; view: "mine" | "all"; canOversee: boolean; me: string; today: string; records: DeceasedRecord[];
   branches: string[]; primaryBranch: string; mas: Record<string, Option[]>; programs: Array<Option & { active: boolean }>;
   requirements: string[]; claims: string[]; services: string[];
+  /** Active bank and e-wallet methods, for the full payment's Paid by (blank = cash). */
+  paymentMethods: string[];
 };
 type MemberChoice = { id: string; number: string; name: string; programIds: string[]; statuses: string[] };
 type Draft = {
   branch: string; masEmployeeId: string; masName: string; memberId: string; deceasedName: string; programId: string;
   convertedToServices: "" | "yes" | "no"; nop: string; totalMonthlyDeposit: string; dateOfDeath: string;
   requirements: string[]; requirementsOther: string; claims: string[]; claimsOther: string;
-  service: string; serviceOther: string; fullPaymentAmount: string; dateOfRelease: string; remarks: string;
+  service: string; serviceOther: string; fullPaymentAmount: string; fullPaymentPaidBy: string; fullPaymentReference: string; dateOfRelease: string; remarks: string;
 };
 type Say = (ok: boolean, text: string) => void;
 
@@ -46,7 +48,7 @@ const reviewTone = { Pending: "warning", Confirmed: "success", Rejected: "danger
 
 const emptyDraft = (branch: string): Draft => ({
   branch, masEmployeeId: "", masName: "", memberId: "", deceasedName: "", programId: "", convertedToServices: "", nop: "", totalMonthlyDeposit: "", dateOfDeath: "",
-  requirements: [], requirementsOther: "", claims: [], claimsOther: "", service: "", serviceOther: "", fullPaymentAmount: "", dateOfRelease: "", remarks: "",
+  requirements: [], requirementsOther: "", claims: [], claimsOther: "", service: "", serviceOther: "", fullPaymentAmount: "", fullPaymentPaidBy: "", fullPaymentReference: "", dateOfRelease: "", remarks: "",
 });
 const draftOf = (record: DeceasedRecord): Draft => ({
   branch: record.branch, masEmployeeId: record.masEmployeeId, masName: record.masName, memberId: record.memberId, deceasedName: record.deceasedName, programId: record.programId,
@@ -55,6 +57,7 @@ const draftOf = (record: DeceasedRecord): Draft => ({
   requirements: [...record.requirements, ...(record.requirementsOther ? [OTHER] : [])], requirementsOther: record.requirementsOther,
   claims: [...record.claims, ...(record.claimsOther ? [OTHER] : [])], claimsOther: record.claimsOther,
   service: record.service, serviceOther: record.serviceOther, fullPaymentAmount: record.fullPaymentAmount === null ? "" : String(record.fullPaymentAmount),
+  fullPaymentPaidBy: record.fullPaymentPaidBy, fullPaymentReference: record.fullPaymentReference,
   dateOfRelease: record.dateOfRelease, remarks: record.remarks,
 });
 
@@ -378,6 +381,15 @@ function RecordForm({ data, record, say, busyRef, onDone, onCancel }: {
               {draft.service === OTHER && <Input className="h-9" value={draft.serviceOther} onChange={(event) => set("serviceOther", event.target.value)} placeholder="Type the service" aria-label="Other service" autoFocus />}
             </div>
             <div className="space-y-1 md:col-span-5"><Label htmlFor="dm-full">Amount of full payment (₱)</Label><Input id="dm-full" className="h-9" inputMode="decimal" value={draft.fullPaymentAmount} onChange={(event) => set("fullPaymentAmount", event.target.value.replace(/[^\d.,]/g, ""))} placeholder="0.00" /></div>
+            {Number(draft.fullPaymentAmount.replace(/,/g, "")) > 0 && <>
+              <div className="space-y-1 md:col-span-4"><Label htmlFor="dm-paid-by">Full payment paid by</Label>
+                <select id="dm-paid-by" className={field} value={draft.fullPaymentPaidBy} onChange={(event) => setDraft((current) => ({ ...current, fullPaymentPaidBy: event.target.value, fullPaymentReference: event.target.value ? current.fullPaymentReference : "" }))}>
+                  <option value="">Cash</option>
+                  {[...new Set([...data.paymentMethods, ...(draft.fullPaymentPaidBy ? [draft.fullPaymentPaidBy] : [])])].map((method) => <option key={method}>{method}</option>)}
+                </select></div>
+              {draft.fullPaymentPaidBy && <div className="space-y-1 md:col-span-4"><Label htmlFor="dm-paid-ref">{draft.fullPaymentPaidBy} reference no.</Label><Input id="dm-paid-ref" className="h-9" value={draft.fullPaymentReference} onChange={(event) => set("fullPaymentReference", event.target.value)} placeholder="Reference no." /></div>}
+              <p className="text-xs text-muted-foreground md:col-span-12">{fullPaymentHint(record, draft, data.today)}</p>
+            </>}
           </div>
         </FormSection>}
 
@@ -411,6 +423,13 @@ function RecordForm({ data, record, say, busyRef, onDone, onCancel }: {
       </form>
     </CardContent>
   </Card>;
+}
+
+/** Where the full payment goes in the clerk's report (owner, December 4, 2026). */
+function fullPaymentHint(record: DeceasedRecord | null, draft: Draft, today: string) {
+  const day = record?.fullPaymentOn || (record?.fullPaymentAmount ? "" : today);
+  const where = draft.fullPaymentPaidBy ? `with the ${draft.fullPaymentPaidBy} receipts (not cash) and in Bank Deposits` : "as cash received, in your cash on hand";
+  return day ? `Received by you: it goes to your report for ${formatDate(day)}, ${where}.` : `Saved before December 4, 2026: not in a report yet. Changing the amount puts it in today's report, ${where}.`;
 }
 
 function FormSection({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
@@ -465,7 +484,7 @@ function RecordRow({ record, showBranch, showClerk, actions }: { record: Decease
         <Detail label="TMD" value={record.totalMonthlyDeposit === null ? "" : formatPeso(record.totalMonthlyDeposit)} />
         <Detail label="Converted to services" value={record.convertedToServices ? "Yes" : "No"} />
         {record.convertedToServices && <Detail label="Service" value={serviceLabel(record)} />}
-        {record.convertedToServices && <Detail label="Amount of full payment" value={record.fullPaymentAmount === null ? "" : formatPeso(record.fullPaymentAmount)} />}
+        {record.convertedToServices && <Detail label="Amount of full payment" value={record.fullPaymentAmount === null ? "" : `${formatPeso(record.fullPaymentAmount)}${record.fullPaymentPaidBy ? ` · ${record.fullPaymentPaidBy} ${record.fullPaymentReference}` : " · Cash"}${record.fullPaymentOn ? ` · report ${formatDate(record.fullPaymentOn)}` : ""}`} />}
         <Detail label="Date of release" value={record.dateOfRelease ? formatDate(record.dateOfRelease) : ""} />
         <Detail label="Encoded" value={`${formatDate(record.addedAt)}${record.employeeName ? ` by ${record.employeeName}` : ""}`} />
         {removed && <Detail label="Removed because" value={record.removedReason} />}
@@ -568,9 +587,9 @@ function Overview({ data, showRemoved, setShowRemoved, say, reload }: { data: Da
   const fullPayments = active.reduce((total, record) => total + (record.fullPaymentAmount ?? 0), 0);
 
   function downloadCsv() {
-    const header = ["Record ID", "Branch", "MAS", "Deceased member / beneficiary", "Program", "Converted to services", "NOP", "TMD", "Date of death", "Requirements", "Missing requirements", "Claims", "Service", "Amount of full payment", "Date of release", "Remarks", "Files", "Encoded by", "Encoded on", "Confirmation", "Reviewed by", "Review note", "Status", "Removed reason"];
+    const header = ["Record ID", "Branch", "MAS", "Deceased member / beneficiary", "Program", "Converted to services", "NOP", "TMD", "Date of death", "Requirements", "Missing requirements", "Claims", "Service", "Amount of full payment", "Full payment paid by", "Full payment reference", "Full payment report day", "Date of release", "Remarks", "Files", "Encoded by", "Encoded on", "Confirmation", "Reviewed by", "Review note", "Status", "Removed reason"];
     const lines = [header, ...shown.map((record) => [record.id, record.branch, record.masName, record.deceasedName, record.programName, record.convertedToServices ? "Yes" : "No", record.nop ?? "", record.totalMonthlyDeposit ?? "", record.dateOfDeath,
-      listWithOther(record.requirements, record.requirementsOther).join("; "), missingRequirements(record).join("; "), listWithOther(record.claims, record.claimsOther).join("; "), serviceLabel(record), record.fullPaymentAmount ?? "", record.dateOfRelease,
+      listWithOther(record.requirements, record.requirementsOther).join("; "), missingRequirements(record).join("; "), listWithOther(record.claims, record.claimsOther).join("; "), serviceLabel(record), record.fullPaymentAmount ?? "", record.fullPaymentAmount ? record.fullPaymentPaidBy || "Cash" : "", record.fullPaymentReference, record.fullPaymentOn, record.dateOfRelease,
       record.remarks, record.files.length, record.employeeName, record.addedAt.slice(0, 10), DECEASED_REVIEW_LABELS[record.reviewStatus], record.reviewedBy, record.reviewNote, record.status, record.removedReason])];
     const blob = new Blob([`﻿${lines.map((line) => line.map(csvCell).join(",")).join("\r\n")}`], { type: "text/csv;charset=utf-8" });
     const link = document.createElement("a");

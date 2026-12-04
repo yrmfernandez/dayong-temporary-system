@@ -38,6 +38,8 @@ export type DeceasedRecord = {
   nop: number | null; totalMonthlyDeposit: number | null; dateOfDeath: string;
   requirements: string[]; requirementsOther: string; claims: string[]; claimsOther: string;
   service: string; serviceOther: string; fullPaymentAmount: number | null; dateOfRelease: string; remarks: string;
+  /** Paid by ("" = cash) and reference of the full payment, and the day it counts in the clerk's report (owner, December 4, 2026). */
+  fullPaymentPaidBy: string; fullPaymentReference: string; fullPaymentOn: string;
   status: "Active" | "Removed"; removedReason: string; removedAt: string; addedAt: string; updatedAt: string;
   /** Pending until an Administrator or Finance user confirms it; a picked member is marked Deceased only then. */
   reviewStatus: DeceasedReview; reviewNote: string; reviewedBy: string; reviewedAt: string;
