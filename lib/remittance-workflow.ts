@@ -1,3 +1,4 @@
+import { onlySalaryDeduction } from "@/lib/salary-deduction";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { getDb, inTransaction, schema, type Queryable } from "@/lib/db";
@@ -558,8 +559,12 @@ export async function createCashRemittance(input: { collectionIds: string[]; act
 }
 
 /** `settleCash`: a turnover short or over on the slip was settled in cash now (lib/turnover-variance.ts decideVariance). */
-export async function decideCashRemittance(remittanceId: string, decision: "approve" | "reject", reason = "", allowOwnDecision = false, settleCash = false) {
-  const { remittance, items } = checkDecision(await loadLedger(), remittanceId, decision, reason, allowOwnDecision);
+export async function decideCashRemittance(remittanceId: string, decision: "approve" | "reject", reason = "", allowOwnDecision = false, settleCash = false, salaryOnly = false) {
+  const ledger = await loadLedger();
+  // Finance decides only slips paid all by salary deduction (owner, December 4, 2026; lib/salary-deduction.ts).
+  const asked = ledger.remittances.find((item) => item.id === remittanceId);
+  if (salaryOnly && asked && (asked.type === "Fidelity" || !onlySalaryDeduction(asked.paymentMethods))) throw new Error("Finance approves or rejects only remittances paid by salary deduction; an approver decides the rest.");
+  const { remittance, items } = checkDecision(ledger, remittanceId, decision, reason, allowOwnDecision);
   // Entries marked No incentive at encoding keep it forfeited when their slip is rejected.
   const noIncentive = decision === "reject" ? await noIncentiveReasons(remittance.collectionIds) : new Map<string, string>();
   const status = await inTransaction((tx) => applyDecision(tx, remittance, items, decision, reason, settleCash, noIncentive));

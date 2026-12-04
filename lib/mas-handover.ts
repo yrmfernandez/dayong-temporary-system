@@ -1,3 +1,4 @@
+import { isSalaryDeduction } from "@/lib/salary-deduction";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import type { SessionUser } from "@/lib/auth";
@@ -54,7 +55,8 @@ function saleIncentiveOf(card: Record<string, unknown>, programs: Awaited<Return
 
 /** The active remittance methods the window offers. */
 export async function activeHandoverMethods(): Promise<HandoverMethod[]> {
-  return (await getPaymentMethods()).filter((item) => item.status === "active").map((item) => ({ name: item.name, isCash: item.isCash, requiresReference: item.requiresReference }));
+  // Salary deduction is not handed over by a MAS (lib/salary-deduction.ts).
+  return (await getPaymentMethods()).filter((item) => item.status === "active" && !isSalaryDeduction(item.name)).map((item) => ({ name: item.name, isCash: item.isCash, requiresReference: item.requiresReference }));
 }
 
 /** What the window lists: the MAS's batches still waiting to be remitted in the branch, today's handovers, the methods. */

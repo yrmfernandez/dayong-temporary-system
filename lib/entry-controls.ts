@@ -1,3 +1,4 @@
+import { isSalaryDeduction } from "@/lib/salary-deduction";
 import { manilaNow } from "@/lib/remittance-deadline";
 import { previousWorkingDay, type WorkCalendar } from "@/lib/working-days";
 import { toCents } from "@/lib/money";
@@ -127,6 +128,8 @@ export const TURNOVER_NOTE_MAX = 300;
 export const PAYMENT_REFERENCE_MAX = 100;
 export function paymentReferenceProblem(value: unknown, method = "") {
   const reference = String(value ?? "").trim();
+  // Salary deduction is paid from payroll: no transaction number (lib/salary-deduction.ts).
+  if (isSalaryDeduction(method)) return reference.length > PAYMENT_REFERENCE_MAX ? `The reference must be ${PAYMENT_REFERENCE_MAX} characters or fewer.` : "";
   const name = method ? `${method} reference no.` : "reference no.";
   if (!reference) return `Enter the ${name}: the transaction or deposit slip number.`;
   if (!/\d/.test(reference)) return `The ${name} needs a number; letters only are not accepted.`;

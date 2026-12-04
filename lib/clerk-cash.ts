@@ -1,3 +1,4 @@
+import { isSalaryDeduction } from "@/lib/salary-deduction";
 import { and, eq, lte, ne, sql } from "drizzle-orm";
 
 import { currentDb, inTransaction, schema, type Queryable } from "@/lib/db";
@@ -170,7 +171,8 @@ export async function recordBatchTransfer(input: { kind: "New Sales" | "Collecti
   const clerk = currentEncoder();
   const date = manilaNow().date;
   const amount = Math.round(input.amount * 100) / 100;
-  if (date < CARRY_START || !clerk?.employeeId || !(amount > 0)) return null;
+  // Salary deduction is paid from payroll, not into a bank: no Bank Deposits record (lib/salary-deduction.ts).
+  if (date < CARRY_START || !clerk?.employeeId || !(amount > 0) || isSalaryDeduction(input.method)) return null;
   const [first] = input.entryIds, more = input.entryIds.length - 1;
   // Which parts the transfer paid (lib/payment-parts.ts), when not only the remittance: e.g. "Fidelity" or "Remittance + Penalty".
   const parts = input.parts && !(input.parts.length === 1 && input.parts[0] === "Remittance") ? ` (${input.parts.join(" + ")})` : "";

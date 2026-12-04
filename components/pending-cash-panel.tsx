@@ -1,5 +1,6 @@
 "use client";
 
+import { isSalaryDeduction } from "@/lib/salary-deduction";
 import { useEffect, useState } from "react";
 
 import { promptDialog } from "@/components/app-dialog";
@@ -40,7 +41,7 @@ export function PendingCashPanel({ report, masChoices, act, saving }: { report: 
     void fetch("/api/remittance-methods", { cache: "no-store" }).then((response) => response.json()).then((result) => { if (live && result.success) setMethods(result.methods ?? []); }).catch(() => {});
     return () => { live = false; };
   }, []);
-  const bankMethods = methods.filter((method) => method.status === "active" && !method.isCash);
+  const bankMethods = methods.filter((method) => method.status === "active" && !method.isCash && !isSalaryDeduction(method.name));
   const [form, setForm] = useState(blank);
   const [editing, setEditing] = useState<Line | null>(null);
   const [closing, setClosing] = useState<{ id: string; kind: string; reason: string } | null>(null);

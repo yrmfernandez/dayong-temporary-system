@@ -1,4 +1,5 @@
 "use client";
+import { isSalaryDeduction } from "@/lib/salary-deduction";
 import { alertDialog, confirmDialog, promptDialog } from "@/components/app-dialog";
 import { useLiveRefresh } from "@/lib/use-live-refresh";
 import { COLLECTION_CHECK_REMINDER } from "@/lib/entry-check-reminder";
@@ -546,6 +547,8 @@ export default function CollectionsPage() {
   function chooseBatchType(next: boolean) {
     if (next === dto) return;
     setDto(next);
+    // Salary deduction belongs to DTO batches only: leaving DTO puts the method back to cash.
+    if (!next && isSalaryDeduction(paymentMethod)) setPaymentMethod(paymentMethods.find((method) => method.isCash)?.name || "");
     setReviewing(null);
     setCleared(null);
     setBranch("");
@@ -1043,7 +1046,7 @@ export default function CollectionsPage() {
 
     // Not cash (owner, November 27, 2026): the reference no. is required; it goes to Bank Deposits with the batch.
     if (handover?.closed) { setSaveMessage("This handover was already counted and closed. For more money, mark it remitted as a new handover."); return; }
-    const referenceProblem = !handover && !isCashPayment && selectedPaymentMethod ? paymentReferenceProblem(paymentReference, selectedPaymentMethod.name) : "";
+    const referenceProblem = !handover && !isCashPayment && selectedPaymentMethod && !isSalaryDeduction(paymentMethod) ? paymentReferenceProblem(paymentReference, selectedPaymentMethod.name) : "";
     if (referenceProblem) {
       setSaveMessage(referenceProblem);
       document.getElementById("payment-reference")?.focus();
@@ -1550,12 +1553,13 @@ export default function CollectionsPage() {
               <Label htmlFor="payment-method">Remittance Method *</Label>
               <select id="payment-method" className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={paymentMethod} disabled={Boolean(handover)} onChange={(event) => { setPaymentMethod(event.target.value); setPaymentReference(""); }}>
                 {!paymentMethods.length && <option value="">No remittance methods configured</option>}
-                {paymentMethods.map((method) => <option key={method.id} value={method.name}>{method.name}</option>)}
+                {/* Salary deduction: staff programs paid from their salary, only on a DTO batch (lib/salary-deduction.ts). */}
+                {paymentMethods.filter((method) => dto || !isSalaryDeduction(method.name)).map((method) => <option key={method.id} value={method.name}>{method.name}</option>)}
               </select>
-              <p className="text-xs text-muted-foreground">{handover ? "Set at Mark remitted for the whole handover." : "How the MAS remitted this batch to the office."}</p>
+              <p className="text-xs text-muted-foreground">{handover ? "Set at Mark remitted for the whole handover." : isSalaryDeduction(paymentMethod) ? "Paid from the employee's salary in Payroll: not cash in your report, no reference, and Finance approves the slip. Finance links it to the payroll deduction." : dto ? "How the member paid at the office. Staff whose program is deducted from their salary: choose Salary deduction." : "How the MAS remitted this batch to the office."}</p>
             </div>
 
-            {selectedPaymentMethod && !isCashPayment ? (
+            {selectedPaymentMethod && !isCashPayment && !isSalaryDeduction(paymentMethod) ? (
               <div className="space-y-2">
                 <Label htmlFor="payment-reference">{selectedPaymentMethod.name} reference no.{returnedEdit ? "" : " *"}</Label>
                 <Input id="payment-reference" maxLength={PAYMENT_REFERENCE_MAX} value={paymentReference} disabled={Boolean(handover)} placeholder="Transaction / deposit slip number" aria-required={!returnedEdit} onChange={(event) => setPaymentReference(event.target.value)} />
@@ -1563,7 +1567,7 @@ export default function CollectionsPage() {
               </div>
             ) : (
               <div className="flex items-center rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
-                Physical cash: an approver checks it against the receipt photo.
+                {isSalaryDeduction(paymentMethod) ? "Salary deduction: no cash and no reference. Finance approves the slip against the payroll deduction." : "Physical cash: an approver checks it against the receipt photo."}
               </div>
             )}
 

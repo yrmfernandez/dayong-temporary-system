@@ -1,5 +1,6 @@
 "use client";
 
+import { onlySalaryDeduction } from "@/lib/salary-deduction";
 import { alertDialog, confirmDialog, promptDialog } from "@/components/app-dialog";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertTriangle, Ban, BarChart3, Pencil, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Clock3, FileCheck2, LayoutDashboard, List, RefreshCw, Search, Wallet } from "lucide-react";
@@ -44,6 +45,8 @@ type Dashboard = {
   remittances: Remittance[];
   clerks: Array<{ employeeId: string; name: string }>;
   canApprove: boolean;
+  /** Finance roles decide slips paid by salary deduction (December 4, 2026); approvers every slip. */
+  canApproveSalary?: boolean;
   /** Sees every Entry Clerk's remittances: approvers and Finance (December 3, 2026). */
   canViewAll?: boolean;
   /** Finance or an Administrator: the Cash counts tab (cash counts and cash remitted to Finance). */
@@ -151,7 +154,10 @@ export default function RemittancesPage() {
   const fold = (id: string) => setUnfolded((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const deletePanel = (id: string) => deletingId === id && <div className="mt-3 rounded-lg border border-red-200 p-3 dark:border-red-900"><AdminDeletePanel kind="remittance" id={id} onCancel={() => setDeletingId("")} onDeleted={(text) => { setDeletingId(""); setMessage(text); void load(clerk); }} /></div>;
   const pendingRejects = rejectRequests.filter((item) => item.status === "Pending").length;
-  const approvable = pending.filter((item) => !item.missingPhotos.length).map((item) => item.id);
+  // Who may decide this slip: approvers every slip; Finance those paid all by salary deduction (lib/salary-deduction.ts).
+  const canDecide = (item: { type: string; paymentMethods: string[] }) => canApprove || (Boolean(data?.canApproveSalary) && item.type !== "Fidelity" && onlySalaryDeduction(item.paymentMethods));
+  const decidable = pending.filter(canDecide);
+  const approvable = decidable.filter((item) => !item.missingPhotos.length).map((item) => item.id);
 
   const decide = async (ids: string[], decision: "approve" | "reject") => {
     if (!ids.length) return;
@@ -208,7 +214,7 @@ export default function RemittancesPage() {
         <div>
           <span className="rounded-md bg-violet-95 px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-violet-30">Finance</span>
           <h1 className="mt-2 text-3xl font-black tracking-tight">Remittance</h1>
-          <p className="text-sm text-violet-30/80">{canViewAll && !canApprove ? "Every Entry Clerk's remittances: pick an Entry Clerk to see only theirs. An Administrator approves or rejects them." : canApprove ? "Cash batches reach Pending Approval as soon as they are saved; bank and e-wallet batches once their receipt photo is attached. Click a remittance to see every entry on it, then approve or reject it here." : "Your cash batches go to Pending Approval as soon as they are saved; bank and e-wallet batches once their receipt photo is attached in My Entries."}</p>
+          <p className="text-sm text-violet-30/80">{canViewAll && !canApprove ? "Every Entry Clerk's remittances: pick an Entry Clerk to see only theirs. An Administrator approves or rejects them; you approve or reject those paid by salary deduction." : canApprove ? "Cash batches reach Pending Approval as soon as they are saved; bank and e-wallet batches once their receipt photo is attached. Click a remittance to see every entry on it, then approve or reject it here." : "Your cash batches go to Pending Approval as soon as they are saved; bank and e-wallet batches once their receipt photo is attached in My Entries."}</p>
         </div>
         <Button type="button" variant="outline" onClick={() => void load(clerk)} disabled={loading}><RefreshCw className={`mr-2 size-4 ${loading ? "animate-spin" : ""}`} />Refresh</Button>
       </div>
@@ -251,20 +257,20 @@ export default function RemittancesPage() {
         <Card>
           <CardHeader className="gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div><CardTitle>Pending Approval ({pending.length})</CardTitle><p className="text-sm text-muted-foreground">Open View entries to check each remittance entry by entry (cash against the count at Clearing, bank and e-wallet against the receipt photo). Rejected entries go back to the Entry Clerk with the reason.</p></div>
-            {canApprove && pending.length > 0 && (
+            {decidable.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 <Button type="button" size="sm" disabled={saving || !selected.length} onClick={() => void decide(selected.filter((id) => approvable.includes(id)), "approve")}>Approve selected ({selected.filter((id) => approvable.includes(id)).length})</Button>
                 <Button type="button" size="sm" variant="outline" disabled={saving || !selected.length} onClick={() => void decide(selected, "reject")}>Reject selected ({selected.length})</Button>
                 <Button type="button" size="sm" variant="outline" disabled={saving || !approvable.length} onClick={() => void decide(approvable, "approve")}>Approve all ({approvable.length})</Button>
-                <Button type="button" size="sm" variant="outline" className="text-destructive" disabled={saving} onClick={() => void decide(pending.map((item) => item.id), "reject")}>Reject all ({pending.length})</Button>
+                <Button type="button" size="sm" variant="outline" className="text-destructive" disabled={saving} onClick={() => void decide(decidable.map((item) => item.id), "reject")}>Reject all ({decidable.length})</Button>
               </div>
             )}
           </CardHeader>
           <CardContent className="space-y-3">
             {onlyDifferences && <p className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-500/10 dark:text-amber-200">Showing only slips that are short or over. Open <strong>Why the difference?</strong> on each.<Button type="button" size="sm" variant="ghost" className="ml-auto" onClick={() => setOnlyDifferences(false)}>Show all</Button></p>}
-            {canApprove && pending.length > 0 && (
+            {decidable.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={selected.length === pending.length} onChange={(event) => setSelected(event.target.checked ? pending.map((item) => item.id) : [])} />Select all shown</label>
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={selected.length === decidable.length} onChange={(event) => setSelected(event.target.checked ? decidable.map((item) => item.id) : [])} />Select all shown{decidable.length < pending.length ? " that you can decide" : ""}</label>
                 {pending.length > 1 && (pending.every((item) => unfolded.has(item.id))
                   ? <Button type="button" size="sm" variant="ghost" onClick={() => setUnfolded(new Set())}><ChevronDown className="size-3.5" />Collapse all</Button>
                   : <Button type="button" size="sm" variant="ghost" onClick={() => setUnfolded(new Set(pending.map((item) => item.id)))}><ChevronRight className="size-3.5" />Expand all ({pending.length})</Button>)}
@@ -278,7 +284,7 @@ export default function RemittancesPage() {
               return (
               <div key={item.id} className="rounded-lg border p-4">
                 <div className="flex gap-3">
-                  {canApprove && <input type="checkbox" className="mt-1" aria-label={`Select ${item.id}`} checked={selected.includes(item.id)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, item.id] : current.filter((id) => id !== item.id))} />}
+                  {canDecide(item) && <input type="checkbox" className="mt-1" aria-label={`Select ${item.id}`} checked={selected.includes(item.id)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, item.id] : current.filter((id) => id !== item.id))} />}
                   <div className="flex-1 space-y-1">
                     <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
                       <div>
@@ -291,7 +297,7 @@ export default function RemittancesPage() {
                         {isOpen && <p className="text-xs text-muted-foreground">Encoded by {item.clerkNames.join(", ") || "—"} · received {item.remittanceDate}{item.remittanceTime ? ` ${item.remittanceTime}` : ""}</p>}
                         <p className="text-xs text-muted-foreground">Expected {formatPeso(item.expectedAmount)} · Actual {formatPeso(item.actualAmount)} · {item.difference !== 0 ? <button type="button" className="font-semibold text-red-700 underline-offset-2 hover:underline dark:text-red-400" aria-expanded={explainingId === item.id} onClick={() => toggleExplain(item.id)}>Difference {formatPeso(item.difference)}: why?</button> : <>Difference {formatPeso(item.difference)}</>}</p>
                       </div>
-                      {canApprove && <div className="flex gap-2"><Button type="button" size="sm" disabled={saving || item.missingPhotos.length > 0} title={item.missingPhotos.length ? "Every item needs a receipt photo" : undefined} onClick={() => void decide([item.id], "approve")}>Approve</Button><Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => void decide([item.id], "reject")}>Reject</Button>{canDelete && <Button type="button" size="sm" variant="outline" className="text-red-700 dark:text-red-400" onClick={() => setDeletingId(deletingId === item.id ? "" : item.id)}>Delete</Button>}</div>}
+                      {canDecide(item) && <div className="flex gap-2"><Button type="button" size="sm" disabled={saving || item.missingPhotos.length > 0} title={item.missingPhotos.length ? "Every item needs a receipt photo" : undefined} onClick={() => void decide([item.id], "approve")}>Approve</Button><Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => void decide([item.id], "reject")}>Reject</Button>{canDelete && <Button type="button" size="sm" variant="outline" className="text-red-700 dark:text-red-400" onClick={() => setDeletingId(deletingId === item.id ? "" : item.id)}>Delete</Button>}</div>}
                     </div>
                     {!isOpen && (item.missingPhotos.length > 0 || item.penaltyAmount > 0 || item.turnover || Boolean(item.dateRemittedReasons?.length)) && <div className="flex flex-wrap gap-1.5 pt-1 text-xs font-semibold">
                       {item.missingPhotos.length > 0 && <span className="rounded bg-amber-100 px-1.5 text-amber-900">Receipt photos missing</span>}

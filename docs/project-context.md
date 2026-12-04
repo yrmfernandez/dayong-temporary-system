@@ -34,6 +34,21 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Salary deduction: staff programs paid from salary are not cash in the clerk report (2026-12-04)
+
+- **Asked:** "look at the report of rutchelyn, she have dto but the supposed pay for that is deduction in our salary, but in her report she have cash on hands, how do we handle this". Explained first (owner asked): a salary-deducted payment encoded as a DTO Collection counts as cash received; Payroll's deduction only reduces net pay and its reminder list only links the OR. **Owner:** they are employees whose programs are deducted from their salary; their slips are **approved by Finance**.
+- **Done:**
+  - Migration **0070**: remittance method **Salary deduction** (not cash, no reference), added once. [salary-deduction.ts](../lib/salary-deduction.ts) (`isSalaryDeduction`, `onlySalaryDeduction`).
+  - Collections: only on a DTO batch (route refuses otherwise; the page offers it only on DTO and puts cash back when leaving DTO; no reference field, its own note). New Sales: no reference field. `paymentReferenceProblem` needs no reference; `recordBatchTransfer` makes no Bank Deposits record.
+  - [clerk-report.ts](../lib/clerk-report.ts) `cash.salaryDeduction` (in `nonCashNet`, out of the cash); memo and summary lines in [clerk-report.tsx](../components/clerk-report.tsx).
+  - Remittances: Finance roles approve or reject slips paid all by salary deduction (`canApproveSalary`, `decideCashRemittance(..., salaryOnly)`, checked before anything else); approvers still every slip; buttons and select-all per slip on [the page](../app/remittances/page.tsx).
+  - Kept out of: Mark remitted methods, pending cash Paid by (panel and server), Fidelity / penalty Paid by, Deceased Members full payment.
+  - [fix-salary-deduction-20261204.mts](../scripts/fix-salary-deduction-20261204.mts): `--clerk "RUTCHELYN"` lists her DTO Collections batches (members, amounts, slips); `--batches CBT-…` switches those to Salary deduction (voids any non-cash Bank Deposits record of the batch), skips locked days, shows her report before and after; dry run unless `--apply`. [check-database.mjs](../scripts/check-database.mjs) checks 0070.
+- **Chosen without asking (owner may change):** Collections only on DTO; New Sales allowed; a receipt photo still sends the slip for approval (as bank batches); Finance decides only slips paid all by salary deduction.
+- **Tested:** new test (refused off DTO, no reference, no Bank Deposits record, report out of the cash and in salary deduction, Finance sees canApproveSalary, refused on a cash slip, approves the salary slip, a MAS refused, kept out of handover and full-payment methods); report test expects the new field. 391 of 392 tests pass (the date-dependent pending-cash test, failing before). Type check, lint and build pass; not tried in a browser. Could not read RUTCHELYN's report (production read blocked for Claude).
+- **In progress:** none.
+- **To do:** `npm run prod -- npm run db:migrate` (0067 to 0070), check-database; run the fix script with `--clerk "RUTCHELYN"`, pick the salary-deduction batches, dry run with `--batches`, then `--apply`; Finance approves their slips; link the deductions in Payroll; commit and push; try a DTO Salary deduction batch in a browser.
+
 ### Fidelity Bond summary by year (2026-12-04)
 
 - **Asked:** "add a section in fedility that display fedility in this format" (a picture of the old Fidelity Bond sheet: Marketing Acc. Staff, 2022-2023, 2024, 2025, 2026, TOTAL, Status, Withdrawn (Y/N) if Y: Amount, Remaining).

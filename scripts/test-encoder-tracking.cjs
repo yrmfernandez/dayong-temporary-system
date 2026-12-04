@@ -3691,7 +3691,7 @@ test('an Entry Clerk report counts only what that clerk encoded, grouped like th
   assert.equal(report.summaryLabel, '3RD WEEKLY REPORT');
   assert.deepEqual(report.collection.rows.map((row) => [row.label, row.accounts, row.gross, row.incentives, row.net, row.fidelity, row.penalty]), [['Jun 15, 2026', 1, 350, 50, 300, 20, 0], ['Jun 16, 2026', 1, 700, 100, 600, 0, 50]], 'by date; the other clerk\'s COL-3 is not counted');
   assert.deepEqual([report.newSales.total.accounts, report.newSales.total.gross, report.newSales.total.incentives], [1, 500, 50]);
-  assert.deepEqual(report.cash, { cashBeg: 0, cashBegEdit: null, salesNet: 450, collectionNet: 900, fidelity: 20, penalty: 50, turnoverShortOver: 0, turnoverSettled: 0, wholeAmountAdded: 0, pendingCash: 0, pendingTyped: 0, pendingReceived: 0, pendingEncoded: 0, pendingClosed: 0, pendingStill: 0, totalCashIn: 1420, deceasedFullPayment: 0, deceasedFullPaymentNonCash: 0, carries: false, carriedFrom: [], openingMissing: false, nonCashNet: 0, nonCashRecorded: 0, fidelityNonCash: 0, penaltyNonCash: 0, handoverNonCash: 0, turnoverNonCash: 0, pendingBank: 0, pendingBankStill: 0, totalNet: 1420, expenses: 100, forwardedToBank: 0, turnedOverToFinance: 0, totalCashOut: 100, remainingCashOnHand: 1320, totals: 1420 }, 'the penalty is cash in');
+  assert.deepEqual(report.cash, { cashBeg: 0, cashBegEdit: null, salesNet: 450, collectionNet: 900, fidelity: 20, penalty: 50, turnoverShortOver: 0, turnoverSettled: 0, wholeAmountAdded: 0, pendingCash: 0, pendingTyped: 0, pendingReceived: 0, pendingEncoded: 0, pendingClosed: 0, pendingStill: 0, totalCashIn: 1420, deceasedFullPayment: 0, deceasedFullPaymentNonCash: 0, salaryDeduction: 0, carries: false, carriedFrom: [], openingMissing: false, nonCashNet: 0, nonCashRecorded: 0, fidelityNonCash: 0, penaltyNonCash: 0, handoverNonCash: 0, turnoverNonCash: 0, pendingBank: 0, pendingBankStill: 0, totalNet: 1420, expenses: 100, forwardedToBank: 0, turnedOverToFinance: 0, totalCashOut: 100, remainingCashOnHand: 1320, totals: 1420 }, 'the penalty is cash in');
   assert.deepEqual(report.masSummary.rows.map((row) => [row.name, row.sales.accounts, row.collections.accounts, row.collections.gross]), [['Maria', 1, 2, 1050]]);
   // Cash Beg is typed case by case (owner, October 13, 2026): the next week does not carry what was left.
   const next = await buildClerkReport('weekly', '2026-06-24', { employeeId: 'DPE-7', name: 'Clerk' });
@@ -7752,6 +7752,64 @@ test('Fidelity Bond summary by year: old-system years, this system by year, with
   assert.deepEqual([alburo.years[OLD_YEARS], alburo.total, alburo.withdrawnLabel, alburo.remaining, alburo.status], [1337, 4818.5, '50%', 2471.95, 'Resigned'], '2023 and before go to 2022-2023');
   assert.deepEqual(yearColumns(rows, 2026), ['2022-2023', '2024', '2025', '2026', '2027'], 'a column for each year up to the latest');
   assert.deepEqual(fidelitySummary([accounts[0]], [tx('E1', { type: 'Opening Balance (old system)', amount: 100, yearAmounts: { 2024: 60 } })])[0].unsplit, 100, 'years that do not add up are not used');
+});
+
+test('Salary deduction: a DTO batch paid from the employee salary is not cash in the clerk report, needs no reference, makes no Bank Deposits record, and Finance approves its slip (December 4, 2026)', async () => {
+  const h = harness();
+  const rules = h.load('lib/account-rules.ts');
+  const today = rules.todayInManila(), month = today.slice(0, 7);
+  const next = rules.monthName(rules.monthIndex(month) + 1);
+  h.rows.Employees = [[], ['DPE-0001', '=encoder', 'BR-1', 'Entry Clerk', 'active'], ['DPE-0005', 'Fin Person', 'BR-1', 'Finance', 'active'], ['MAS-2', 'MAS-2', 'BR-1', 'MAS', 'active']];
+  h.rows['Employee Branches'] = [[], ['EBA-MAS-2', 'MAS-2', 'BR-1', 'both']];
+  h.rows.Branches = [[], ['BR-1', 'BR-1', '', '', '', '', '', '', '', '', '', '', 'active']];
+  h.rows['Remittance Methods'] = [[], ['PMT-CASH', 'Cash', true, false, 'active'], ['PMT-GCASH', 'GCash', false, true, 'active'], ['PMT-SALARY-DEDUCTION', 'Salary deduction', false, false, 'active']];
+  await seedAccount({ doi: month + '-01' });
+  await seed('employees', [{ employee_id: 'DPE-0001', full_name: '=encoder' }]);
+  await seedConfirmedCount();
+  const entry = { memberNumber: 'PH-1', programId: 'DP-1', monthFrom: next, monthTo: next, amountCollected: 350, nopFrom: 2, nopTo: 2, orNumber: '3001 C', orDate: today };
+  const batch = { dto: true, branch: 'BR-1', mas: '', accountableEmployeeId: '', dateRemitted: today, collectedBy: 'DTO', paymentMethod: 'Salary deduction', controlTotal: 350, collections: [entry] };
+  const route = h.load('app/api/collections/route.ts');
+  const notDto = await route.POST(request({ ...batch, dto: false, collectedBy: 'MAS', mas: 'MAS-2', accountableEmployeeId: 'MAS-2' }));
+  const refusedBody = await notDto.json();
+  assert.match(refusedBody.message ?? refusedBody.error ?? '', /Salary deduction is for a DTO batch/, 'only on a DTO batch');
+  globalThis.dayongClearingNotRequired = false;
+  try {
+    const saved = await route.POST(request(batch));
+    const body = await saved.json();
+    assert.equal(saved.status, 201, JSON.stringify(body));
+  } finally { globalThis.dayongClearingNotRequired = true; }
+  const [row] = await query("select collection_id, remittance_method, payment_reference from collections");
+  assert.deepEqual([row.remittance_method, row.payment_reference ?? ''], ['Salary deduction', ''], 'no reference needed');
+  assert.equal(await count('bank_deposits'), 0, 'no Bank Deposits record');
+  const { cash } = await h.load('lib/clerk-report.ts').buildClerkReport('daily', today, { employeeId: 'DPE-0001', name: '=encoder', branch: 'BR-1' });
+  assert.deepEqual([cash.collectionNet, cash.salaryDeduction, cash.nonCashNet, cash.totalCashIn - cash.cashBeg], [0, 350, 350, 0], 'not cash: out of the cash on hand, shown as salary deduction');
+
+  // Finance approves the slip paid by salary deduction, not a cash slip.
+  // Like a bank or e-wallet batch, it goes for approval once its receipt photo is attached (the page attaches it after saving).
+  h.rows['Receipt Photos'] = [[], ['RPH-1', row.collection_id]];
+  await h.sync();
+  await h.load('lib/remittance-workflow.ts').submitReadyEntries([row.collection_id]);
+  const slip = await lastSlip();
+  assert.equal(slip.status, 'Pending Approval');
+  const finance = { userId: 'U5', employeeId: 'DPE-0005', name: 'Fin Person', roleNames: ['Finance'], permissions: {} };
+  h.setUser(finance);
+  const remittances = h.load('app/api/remittances/route.ts');
+  const dashboard = await (await remittances.GET(new Request('http://localhost/api/remittances'))).json();
+  assert.deepEqual([dashboard.canApprove, dashboard.canApproveSalary], [false, true]);
+  await seed('remittances', [{ remittance_id: 'REM-CASH', branch: 'BR-1', status: 'Pending Approval', remittance_type: 'Collections', total_remittance: 100, gross_collection: 100, difference: 0 }]);
+  const refused = await (await remittances.PATCH(request({ decision: 'approve', remittanceId: 'REM-CASH' }))).json();
+  assert.match(refused.error ?? '', /only remittances paid by salary deduction/, 'a cash slip stays with the approvers');
+  const approved = await remittances.PATCH(request({ decision: 'approve', remittanceId: slip.id }));
+  const result = await approved.json();
+  assert.equal(approved.status, 200, JSON.stringify(result));
+  assert.equal((await slipOf(slip.id)).status, 'Approved');
+  h.setUser({ userId: 'U7', employeeId: 'DPE-0007', name: 'Mas', roleNames: ['MAS'], permissions: {} });
+  assert.equal((await remittances.PATCH(request({ decision: 'approve', remittanceId: slip.id }))).status, 403, 'nobody else');
+
+  // Kept out of the other method lists: Mark remitted, pending cash, the Deceased Members full payment.
+  const { activeHandoverMethods } = h.load('lib/mas-handover.ts');
+  assert.ok(!(await activeHandoverMethods()).some((item) => item.name === 'Salary deduction'));
+  assert.deepEqual(await h.load('lib/deceased-members.ts').fullPaymentMethods(), ['GCash']);
 });
 
 test('Incident Reports is in the sidebar for Entry Clerks, Administrators, HR, Finance and IT, kept when their pages were configured before it (December 4, 2026)', () => {

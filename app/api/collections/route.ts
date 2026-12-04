@@ -1,3 +1,4 @@
+import { isSalaryDeduction } from "@/lib/salary-deduction";
 import { refuseOnDayOff } from "@/lib/day-off";
 import { batchPaidBy } from "@/lib/remittance-methods";
 import { applyPendingCash, pendingCashAsked } from "@/lib/pending-cash";
@@ -139,6 +140,8 @@ async function saveCollections(request: Request, user: SessionUser) {
     // of the batch's Bank Deposits record (lib/clerk-cash.ts recordBatchTransfer). Cash batches send none.
     const referenceProblem = paymentMethod.isCash ? (paymentReference.length > PAYMENT_REFERENCE_MAX ? `The payment reference must be ${PAYMENT_REFERENCE_MAX} characters or fewer.` : "") : paymentReferenceProblem(paymentReference, paymentMethod.name);
     if (referenceProblem) throw new Error(referenceProblem);
+    // Salary deduction (owner, December 4, 2026): staff programs paid from their salary, encoded as DTO (lib/salary-deduction.ts).
+    if (isSalaryDeduction(paymentMethod.name) && !dto) throw new Error("Salary deduction is for a DTO batch: the employee's own program paid from their salary. Choose Collected by: DTO.");
     // A remittance penalty is charged to the accountable MAS/Collector (paid from their own money), not to members.
     // It is added once to the batch's total remittance and stored on the batch's first Collection row.
     const penalty = Math.round((Number(body.penalty) || 0) * 100) / 100;

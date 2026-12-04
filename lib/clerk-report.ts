@@ -1,3 +1,4 @@
+import { isSalaryDeduction } from "@/lib/salary-deduction";
 import { sql } from "drizzle-orm";
 
 import { getCashBegEdits, getDeposits, getReportNotes, type BankDeposit } from "@/lib/clerk-cash";
@@ -305,6 +306,9 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
   // GCash / bank lines of a cash handover (Mark remitted): received with the batches, not cash; out of the cash receipts.
   const handoverNonCash = round(deposits.filter((item) => item.handoverClearingId).reduce((total, item) => total + item.amount, 0));
   const nonCashEntriesNet = netOf(nonCashEntries);
+  // Paid by salary deduction (owner, December 4, 2026; lib/salary-deduction.ts): staff programs paid from payroll, not
+  // cash and not bank. In the non-cash receipts, shown on its own line.
+  const salaryDeduction = netOf(nonCashEntries.filter((entry) => isSalaryDeduction(entry.paymentMethod)));
   // A short or over on a bank or e-wallet batch is money in the bank (owner, December 3, 2026), with the bank receipts.
   const turnoverNonCash = round(turnover.nonCashShortOver ?? 0);
   const nonCashNet = round(nonCashEntriesNet + fidelityNonCash + penaltyNonCash + handoverNonCash + turnoverNonCash + pendingBank.net + deceasedFullPaymentNonCash);
@@ -373,6 +377,8 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
       cashBeg, cashBegEdit: carried && (carried.counts.length || start !== CARRY_START) ? null : typedCashBeg, salesNet: salesCashNet, collectionNet: collectionCashNet, fidelity, penalty, turnoverShortOver, turnoverSettled, wholeAmountAdded, pendingCash, pendingTyped: notes.pendingCash, pendingReceived: pendingMoves.received, pendingEncoded: pendingMoves.encoded, pendingClosed: pendingMoves.closed, pendingStill, totalCashIn,
       /** Full payments for deceased members' services (Deceased Members), cash received; the bank or e-wallet ones are in nonCashNet. */
       deceasedFullPayment, deceasedFullPaymentNonCash,
+      /** Entries paid by salary deduction (in nonCashNet): paid from payroll, not cash. */
+      salaryDeduction,
       /** From CARRY_START: Cash Beg is the cash held at the start (carried from these confirmed counts); openingMissing: no count confirmed yet. */
       carries, carriedFrom: carried?.counts.map((count) => ({ id: count.id, branch: count.branch, date: count.date, amount: count.amount })) ?? [], openingMissing: carries && !carried?.counts.length,
       /** Bank and e-wallet payments (not cash), and Cash Flow records marked non-cash: shown, not counted. */

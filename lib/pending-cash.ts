@@ -1,3 +1,4 @@
+import { isSalaryDeduction } from "@/lib/salary-deduction";
 import { and, asc, eq, inArray, lte, ne, sql } from "drizzle-orm";
 
 import { currentDb, encodedBy, inTransaction, schema } from "@/lib/db";
@@ -130,6 +131,7 @@ async function assertPaidBy(paidBy: string | null) {
   const method = (await getPaymentMethods()).find((item) => item.status === "active" && item.name.toLowerCase() === paidBy.toLowerCase());
   if (!method) throw new Error(`Paid by: ${paidBy} is not an active remittance method.`);
   if (method.isCash) throw new Error(`Paid by: ${paidBy} is a cash method; leave Paid by on Cash.`);
+  if (isSalaryDeduction(method.name)) throw new Error("Paid by: Salary deduction is not pending cash; encode those entries as a DTO batch paid by Salary deduction.");
 }
 
 /** The line's own Bank Deposits record (non-cash): made, changed or voided with the line. */

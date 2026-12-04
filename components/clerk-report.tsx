@@ -280,6 +280,7 @@ export function ClerkReport({ kind, review = false, employeeId: fixedEmployee, d
                 <Cash label="Sales Net" value={report.cash.salesNet} />
                 <Cash label="Collection Net" value={report.cash.collectionNet} />
                 {report.cash.nonCashNet !== 0 && <p className="flex justify-between gap-6 text-xs text-muted-foreground"><span>Bank / e-wallet (not cash, not counted)</span><span className="w-28 text-right">{money(report.cash.nonCashNet)}</span></p>}
+                {(report.cash.salaryDeduction ?? 0) !== 0 && <p className="text-right text-[11px] text-muted-foreground">of which paid by salary deduction (Payroll): {money(report.cash.salaryDeduction)}</p>}
                 <Cash label="Fidelity Bond" value={report.cash.fidelity} />
                 <Cash label="Penalty" value={report.cash.penalty} />
                 {(report.cash.fidelityNonCash !== 0 || report.cash.penaltyNonCash !== 0) && <p className="text-right text-[11px] text-muted-foreground">Fidelity {money(report.cash.fidelityNonCash)} and penalty {money(report.cash.penaltyNonCash)} paid by bank / e-wallet: not cash, in Bank / e-wallet above</p>}
@@ -746,11 +747,12 @@ function CashPosition({ report, giveToFinance }: { report: Report; giveToFinance
         <p className="font-semibold">Memo: not counted in cash</p>
         {/* Total net (owner, December 2, 2026): every inflow, the total cash receipts above plus bank / e-wallet. */}
         <p className="flex justify-between gap-3"><span>Total cash receipts</span><span className="tabular-nums">{money(receipts)}</span></p>
-        <p className="flex justify-between gap-3"><span>Bank / e-wallet receipts</span><span className="tabular-nums">{money(cash.nonCashNet)}</span></p>
+        <p className="flex justify-between gap-3"><span>{(cash.salaryDeduction ?? 0) !== 0 ? "Bank / e-wallet and salary deduction receipts" : "Bank / e-wallet receipts"}</span><span className="tabular-nums">{money(cash.nonCashNet)}</span></p>
         {cash.handoverNonCash !== 0 && <p className="flex justify-between gap-3 pl-3"><span>of which in cash handovers</span><span className="tabular-nums">{money(cash.handoverNonCash)}</span></p>}
         {(cash.fidelityNonCash !== 0 || cash.penaltyNonCash !== 0) && <p className="flex justify-between gap-3 pl-3"><span>of which Fidelity and penalty</span><span className="tabular-nums">{money(Math.round((cash.fidelityNonCash + cash.penaltyNonCash) * 100) / 100)}</span></p>}
         {(cash.turnoverNonCash ?? 0) !== 0 && <p className="flex justify-between gap-3 pl-3"><span>of which short / over on bank or e-wallet batches</span><span className="tabular-nums">{money(cash.turnoverNonCash)}</span></p>}
         {(cash.pendingBank ?? 0) !== 0 && <p className="flex justify-between gap-3 pl-3"><span>of which pending bank or e-wallet (to be encoded)</span><span className="tabular-nums">{money(cash.pendingBank)}</span></p>}
+        {(cash.salaryDeduction ?? 0) !== 0 && <p className="flex justify-between gap-3 pl-3"><span>of which paid by salary deduction (Payroll)</span><span className="tabular-nums">{money(cash.salaryDeduction)}</span></p>}
         {(cash.deceasedFullPaymentNonCash ?? 0) !== 0 && <p className="flex justify-between gap-3 pl-3"><span>of which full payment for deceased members&apos; services</span><span className="tabular-nums">{money(cash.deceasedFullPaymentNonCash)}</span></p>}
         <p className="flex justify-between gap-3 border-t pt-0.5 font-semibold text-foreground"><span>Total net (all inflows, cash + non-cash)</span><span className="tabular-nums">{money(cash.totalNet)}</span></p>
         {cash.nonCashRecorded !== 0 && <p className="flex justify-between gap-3 pt-1"><span>Non-cash transfers recorded</span><span className="tabular-nums">{money(cash.nonCashRecorded)}</span></p>}

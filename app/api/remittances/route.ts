@@ -21,7 +21,7 @@ export async function GET(request?: Request) {
     // Cash counts and cash remitted to Finance are confirmed by Finance or an Administrator (app/api/cash-counts,
     // app/api/finance-remittances), approvers or not (owner, December 1, 2026: Finance had no Cash counts tab).
     const canConfirmCash = user.roleNames.some((role) => isAdministratorRole(role) || isFinanceFamilyRole(role));
-    return Response.json({ ...(await getRemittanceDashboard(clerk)), canApprove, canViewAll, canConfirmCash, canDelete: canDeleteRecords(user), canDecideIncentive: user.roleNames.some(isAdministratorRole), clerk });
+    return Response.json({ ...(await getRemittanceDashboard(clerk)), canApprove, canApproveSalary: canApprove || user.roleNames.some(isFinanceFamilyRole), canViewAll, canConfirmCash, canDelete: canDeleteRecords(user), canDecideIncentive: user.roleNames.some(isAdministratorRole), clerk });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "Unable to load Remittances." }, { status: 500 });
   }
@@ -72,11 +72,14 @@ export const PATCH = withEncoder(async (request: Request) => {
   const dayOff = await refuseOnDayOff();
   if (dayOff) return dayOff;
   const user = await getSessionUser();
-  if (!user || !(await canManageUsers())) return Response.json({ error: "You are not allowed to approve Remittances." }, { status: 403 });
+  // Finance roles decide the slips paid by salary deduction (owner, December 4, 2026); approvers decide every slip.
+  const approver = Boolean(user) && await canManageUsers();
+  if (!user || !(approver || user.roleNames.some(isFinanceFamilyRole))) return Response.json({ error: "You are not allowed to approve Remittances." }, { status: 403 });
   try {
     const body = await request.json();
     // An approval made by mistake is undone by an Administrator, one slip at a time.
     if (body.decision === "undo") {
+      if (!approver) return Response.json({ error: "Only an Administrator can undo an approval." }, { status: 403 });
       if (!user.roleNames.some(isAdministratorRole)) return Response.json({ error: "Only an Administrator can undo an approval." }, { status: 403 });
       const result = await undoRemittanceApproval(String(body.remittanceId ?? "").trim(), String(body.reason ?? ""));
       return Response.json({ success: true, remittance: result });
@@ -89,7 +92,7 @@ export const PATCH = withEncoder(async (request: Request) => {
     const done: string[] = [], failed: string[] = [];
     for (const id of ids) {
       // settleCash: a turnover short or over on the slip was settled in cash now (lib/turnover-variance.ts).
-      try { await decideCashRemittance(id, body.decision, String(body.reason ?? ""), allowOwnDecision, body.settleCash === true); done.push(id); }
+      try { await decideCashRemittance(id, body.decision, String(body.reason ?? ""), allowOwnDecision, body.settleCash === true, !approver); done.push(id); }
       catch (error) { failed.push(`${id}: ${error instanceof Error ? error.message : "failed"}`); }
     }
     if (!done.length) throw new Error(failed.join(" "));

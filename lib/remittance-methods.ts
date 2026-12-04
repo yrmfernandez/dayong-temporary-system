@@ -1,3 +1,4 @@
+import { isSalaryDeduction } from "@/lib/salary-deduction";
 import { asc, eq } from "drizzle-orm";
 
 import { currentDb, encodedBy, schema } from "@/lib/db";
@@ -65,6 +66,8 @@ export async function batchPaidBy(body: Record<string, unknown>, batch: { method
     if (!name || name.toLowerCase() === batch.method.name.toLowerCase()) return "";
     const found = all.find((item) => item.name.toLowerCase() === name.toLowerCase());
     if (!found) throw new Error(`${name} is not an active remittance method.`);
+    // A MAS's Fidelity or penalty is their own money handed over, never a salary deduction (lib/salary-deduction.ts).
+    if (isSalaryDeduction(found.name)) throw new Error("Salary deduction cannot pay the Fidelity or penalty.");
     return found.name;
   };
   const fidelityPaidBy = own(body.fidelityPaidBy, batch.fidelity), penaltyPaidBy = own(body.penaltyPaidBy, batch.penalty);

@@ -1,5 +1,6 @@
 "use client";
 
+import { isSalaryDeduction } from "@/lib/salary-deduction";
 import { alertDialog, confirmDialog, promptDialog } from "@/components/app-dialog";
 import { SALE_CHECK_REMINDER } from "@/lib/entry-check-reminder";
 import { readApiResponse } from "@/lib/api-response";
@@ -3247,7 +3248,9 @@ Is this cash part of that handover?`) ? "same"
             </select>
             <p className="text-xs text-muted-foreground">{handover ? "Set at Mark remitted for the whole handover. " : ""}{allCash ? "Cash: no receipt photo needed." : "Not cash: add the receipt photo of the transfer below."}</p>
           </div>
-          {!allCash && paymentMethod && !returnedEdit && <div className="max-w-sm space-y-1">
+          {/* Salary deduction (lib/salary-deduction.ts): paid from payroll, no reference. */}
+          {!allCash && isSalaryDeduction(paymentMethod) && <p className="max-w-sm text-xs text-muted-foreground">Salary deduction: the employee&apos;s program is paid from their salary in Payroll. Not cash in your report, no reference, and Finance approves the slip.</p>}
+          {!allCash && paymentMethod && !returnedEdit && !isSalaryDeduction(paymentMethod) && <div className="max-w-sm space-y-1">
             <Label htmlFor="sales-payment-reference">{paymentMethod} reference no. *</Label>
             <Input id="sales-payment-reference" maxLength={PAYMENT_REFERENCE_MAX} value={paymentReference} disabled={Boolean(handover)} placeholder="Transaction / deposit slip number" aria-required onChange={(event) => setPaymentReference(event.target.value)} />
             <p className="text-xs text-muted-foreground">Required, with its number. From {showDate(CARRY_START)} the batch is recorded by itself in the report&apos;s Bank Deposits with this reference and the MAS.</p>

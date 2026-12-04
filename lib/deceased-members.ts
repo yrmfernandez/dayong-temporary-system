@@ -1,3 +1,4 @@
+import { isSalaryDeduction } from "@/lib/salary-deduction";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { currentDb, getDb, inTransaction, schema } from "@/lib/db";
@@ -201,12 +202,13 @@ async function assertPaidBy(paidBy: string | null) {
   const method = (await getPaymentMethods()).find((item) => item.status === "active" && item.name.toLowerCase() === paidBy.toLowerCase());
   if (!method) throw new Error(`Paid by: ${paidBy} is not an active remittance method.`);
   if (method.isCash) throw new Error(`Paid by: ${paidBy} is a cash method; leave Paid by on Cash.`);
+  if (isSalaryDeduction(method.name)) throw new Error("Paid by: Salary deduction is for staff programs on Collections, not a full payment.");
 }
 
 /** Active bank and e-wallet methods, for the full payment's Paid by. */
 export async function fullPaymentMethods() {
   const { getPaymentMethods } = await import("@/lib/remittance-methods");
-  return (await getPaymentMethods()).filter((item) => item.status === "active" && !item.isCash).map((item) => item.name);
+  return (await getPaymentMethods()).filter((item) => item.status === "active" && !item.isCash && !isSalaryDeduction(item.name)).map((item) => item.name);
 }
 
 type Money = { amount: number; paidBy: string; reference: string; on: string };
