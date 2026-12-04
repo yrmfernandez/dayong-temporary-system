@@ -11,7 +11,8 @@ export * from "@/lib/columnar-rules";
  * each mas is the fedility"; New Sales and Collections on separate tabs; Entry Clerks see everything in their branches;
  * Administrators and Finance too, every branch).
  *
- * The entries whose Date Remitted (or their slip's date) is in the range (lib/todays-entries.ts, remittance mode), of
+ * The entries encoded in the range (owner, December 4, 2026: "instead of remit date, use encode date"; Manila date,
+ * lib/todays-entries.ts encoded mode), of
  * the kind asked, grouped by the MAS or Collector accountable for the cash (DTO apart), each with its rows, its Fidelity
  * (handed in with those entries) and totals.
  */
@@ -38,7 +39,7 @@ const toRow = (entry: DayEntry): ColumnarRow => ({
 });
 
 export async function columnarReport(viewer: { employeeId: string; everyBranch: boolean }, input: { kind: ColumnarKind; from: string; to: string; branch?: string; mas?: string }) {
-  if (!isDate(input.from) || !isDate(input.to)) throw new Error("Choose the remittance dates.");
+  if (!isDate(input.from) || !isDate(input.to)) throw new Error("Choose the dates encoded.");
   if (input.from > input.to) throw new Error("The first date must be on or before the last date.");
   const days = Math.round((Date.parse(`${input.to}T00:00:00Z`) - Date.parse(`${input.from}T00:00:00Z`)) / 86_400_000) + 1;
   if (days > COLUMNAR_MAX_DAYS) throw new Error(`Choose at most ${COLUMNAR_MAX_DAYS} days (about three months) at a time.`);
@@ -48,9 +49,9 @@ export async function columnarReport(viewer: { employeeId: string; everyBranch: 
   if (branch === undefined) throw new Error("Choose one of your branches.");
   // Every branch for Administrators and Finance with no branch chosen; otherwise the branch, or the clerk's branches.
   const scope = branch ? [branch] : viewer.everyBranch ? [] : branches;
-  const { entries } = await getEntriesForRange(input.from, input.to, "remittance", { branches: scope });
+  const { entries } = await getEntriesForRange(input.from, input.to, "encoded", { branches: scope });
   const kind = input.kind === "sales" ? "New Sale" : "Collection";
-  const inRange = (entry: DayEntry) => { const day = entry.dateRemitted || entry.remittedAt.slice(0, 10); return day >= input.from && day <= input.to; };
+  const inRange = (entry: DayEntry) => { const day = entry.encodedAt.slice(0, 10); return day >= input.from && day <= input.to; };
   const chosen = entries.filter((entry) => entry.kind === kind && inRange(entry) && (!scope.length || scope.some((name) => same(name, entry.branch))));
   const masNames = [...new Set(chosen.map((entry) => entry.person || "(no MAS)"))].sort((a, b) => a.localeCompare(b));
   const shown = text(input.mas) ? chosen.filter((entry) => same(entry.person || "(no MAS)", input.mas)) : chosen;

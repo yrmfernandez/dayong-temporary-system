@@ -26,7 +26,7 @@ const percent = (value: number) => value ? `${Number.isInteger(value) ? value : 
 const KIND_LABEL: Record<ColumnarKind, string> = { collections: "Collections", sales: "New Sales" };
 
 /**
- * Columnar (owner, December 4, 2026; lib/columnar.ts): New Sales and Collections on their own tabs, by remittance date
+ * Columnar (owner, December 4, 2026; lib/columnar.ts): New Sales and Collections on their own tabs, by date encoded
  * (a range), grouped by MAS: member, OR no., date, program, month of, NOP, amount, %, incentive, net; after each MAS its
  * Fidelity and what it remitted. Entry Clerks see their branches; Administrators and Finance every branch.
  */
@@ -85,7 +85,7 @@ export default function ColumnarPage() {
     });
     return {
       title: `Columnar: ${KIND_LABEL[kind]}`, fileName: `columnar-${kind}-${report.from}-to-${report.to}${report.branch ? `-${report.branch.replace(/\W+/g, "-").toLowerCase()}` : ""}`, landscape: true,
-      meta: [["Remittance date", period], ["Branch", report.branch || (report.everyBranch ? "All branches" : "All my branches")], ...(mas ? [["MAS", mas] as [string, string]] : [])],
+      meta: [["Date encoded", period], ["Branch", report.branch || (report.everyBranch ? "All branches" : "All my branches")], ...(mas ? [["MAS", mas] as [string, string]] : [])],
       sections, signatures: ["Prepared by", "Checked by"],
     };
   }
@@ -96,7 +96,7 @@ export default function ColumnarPage() {
         <div className="rounded-xl bg-violet-95 p-3 text-violet-40"><Columns3 className="size-6" /></div>
         <div>
           <h1 className="text-2xl font-bold">Columnar</h1>
-          <p className="text-sm text-violet-30/80">{KIND_LABEL[kind]} by remittance date, grouped by MAS, with each MAS&apos;s Fidelity and what it remitted.{data && !data.everyBranch ? " Every entry of your branches." : ""}</p>
+          <p className="text-sm text-violet-30/80">{KIND_LABEL[kind]} by date encoded, grouped by MAS, with each MAS&apos;s Fidelity and what it remitted.{data && !data.everyBranch ? " Every entry of your branches." : ""}</p>
         </div>
       </div>
       <Button type="button" variant="outline" onClick={() => void load()} disabled={loading}><RefreshCw className={`mr-2 size-4 ${loading ? "animate-spin" : ""}`} />Refresh</Button>
@@ -111,7 +111,7 @@ export default function ColumnarPage() {
     <Card>
       <CardHeader className="gap-3">
         <div className="flex flex-wrap items-end gap-2">
-          <label className="space-y-1 text-sm">Remitted from<Input type="date" className="h-9" value={from} max={to || undefined} onChange={(event) => setFrom(event.target.value)} /></label>
+          <label className="space-y-1 text-sm">Encoded from<Input type="date" className="h-9" value={from} max={to || undefined} onChange={(event) => setFrom(event.target.value)} /></label>
           <label className="space-y-1 text-sm">to<Input type="date" className="h-9" value={to} min={from || undefined} onChange={(event) => setTo(event.target.value)} /></label>
           {data && (data.everyBranch || data.branches.length > 1) && <label className="space-y-1 text-sm">Branch<select className={`${field} block w-full`} value={branch} onChange={(event) => { setBranch(event.target.value); setMas(""); }}>
             <option value="">{data.everyBranch ? "All branches" : "All my branches"}</option>{data.branches.map((name) => <option key={name}>{name}</option>)}</select></label>}
@@ -152,7 +152,7 @@ export default function ColumnarPage() {
                   <tr className="border-t bg-muted/40 font-bold"><td colSpan={span} className="p-2.5 text-right">Total remitted (net + Fidelity)</td><td colSpan={3} /><td className="p-2.5 text-right tabular-nums">{money(group.totals.remit)}</td></tr>
                 </Fragment>;
               })}
-              {!data.groups.length && <tr><td colSpan={showBranch ? 12 : 11} className="p-8 text-center text-muted-foreground">No {KIND_LABEL[kind].toLowerCase()} remitted {period ? `on ${period}` : "in this period"}.</td></tr>}
+              {!data.groups.length && <tr><td colSpan={showBranch ? 12 : 11} className="p-8 text-center text-muted-foreground">No {KIND_LABEL[kind].toLowerCase()} encoded {period ? `on ${period}` : "in this period"}.</td></tr>}
             </tbody>
             {data.groups.length > 0 && <tfoot><tr className="border-t-2 font-bold">
               <td colSpan={showBranch ? 8 : 7} className="p-2.5 text-right">GRAND TOTAL ({data.totals.accounts} entries · Fidelity {formatPeso(data.totals.fidelity)})</td>

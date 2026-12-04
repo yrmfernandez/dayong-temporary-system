@@ -6,7 +6,7 @@ import { manilaToday } from "@/lib/manila-date";
 const noStore = { "Cache-Control": "private, no-store" };
 
 /**
- * Columnar (lib/columnar.ts). GET ?kind=collections|sales&from=&to=&branch=&mas=: the entries remitted in the range,
+ * Columnar (lib/columnar.ts). GET ?kind=collections|sales&from=&to=&branch=&mas=: the entries encoded in the range,
  * grouped by MAS with each MAS's Fidelity. Entry Clerks: their branches; Administrators and Finance: every branch.
  * Without dates: today. ?options=1: only the branches to choose from.
  */
