@@ -1,7 +1,7 @@
 import { getBranches } from "@/lib/google-sheets-data";
 import { inventoryBranches } from "@/lib/inventory";
 import { getEntriesForRange, type DayEntry } from "@/lib/todays-entries";
-import type { ColumnarGroup, ColumnarKind, ColumnarRow } from "@/lib/columnar-rules";
+import { monthOfWords, type ColumnarGroup, type ColumnarKind, type ColumnarRow } from "@/lib/columnar-rules";
 
 export * from "@/lib/columnar-rules";
 
@@ -31,7 +31,8 @@ const toRow = (entry: DayEntry): ColumnarRow => ({
   id: entry.id, memberName: entry.memberName, memberNumber: entry.memberNumber,
   orNumber: entry.kind === "New Sale" ? entry.orNumber || entry.applicationNumber : entry.orNumber,
   date: entry.orDate, dateRemitted: entry.dateRemitted || entry.remittedAt.slice(0, 10), branch: entry.branch, program: entry.program,
-  monthOf: text(entry.monthOf), nop: text(entry.nop), amount: entry.amount,
+  // The month(s) the member paid for, in words (owner, December 4, 2026).
+  monthOf: monthOfWords(text(entry.monthOf)), nop: text(entry.nop), amount: entry.amount,
   percent: entry.amount > 0 ? round((entry.incentive / entry.amount) * 100) : 0, incentive: entry.incentive, net: round(entry.amount - entry.incentive),
   note: entry.noIncentiveReason ? `No incentive: ${entry.noIncentiveReason}` : entry.differentIncentiveLabel ?? "",
 });

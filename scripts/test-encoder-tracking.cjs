@@ -6307,10 +6307,10 @@ test('Columnar: entries by remittance date grouped by MAS with their Fidelity; E
   await h.sync();
   await seedAccount({ program: 'DP-1', programName: 'Plan One', basePay: 350, doi: '2026-01-15', branch: 'Toril', mas: 'Ana Mas', surname: 'SANTOS', firstName: 'ANA' });
   const col = (id, fields) => ({ collection_id: id, collection_batch_id: 'CBT-1', enrollment_id: 'ENR-1', member_id: 'MEM-1', member_number: 'PH-1', program_id: 'DP-1', or_date: '2026-12-01', amount_collected: 350, remittance_amount: 315,
-    month_from: 'December 2026', month_to: 'December 2026', nop_from: 11, nop_to: 11, status: 'Posted', branch: 'Toril', mas: 'Ana Mas', accountable_name: 'Ana Mas', date_remitted: '2026-12-02', encoded_at: '2026-12-02T02:00:00Z', ...fields });
+    month_from: '2026-12', month_to: '2026-12', nop_from: 11, nop_to: 11, status: 'Posted', branch: 'Toril', mas: 'Ana Mas', accountable_name: 'Ana Mas', date_remitted: '2026-12-02', encoded_at: '2026-12-02T02:00:00Z', ...fields });
   await seed('collections', [
     col('C1', { or_number: '101 T', fidelity_amount: 50 }),
-    col('C2', { or_number: '102 T', amount_collected: 700, remittance_amount: 630, month_from: 'November 2026', nop_from: 9, nop_to: 10 }),
+    col('C2', { or_number: '102 T', amount_collected: 700, remittance_amount: 630, month_from: '2026-11', nop_from: 9, nop_to: 10 }),
     col('C3', { or_number: '103 T', mas: 'Ben Mas', accountable_name: 'Ben Mas', collection_batch_id: 'CBT-2' }),
     col('C4', { or_number: '104 C', branch: 'Calinan', mas: 'Cal Mas', accountable_name: 'Cal Mas', collection_batch_id: 'CBT-3' }),
     col('C5', { or_number: '105 T', date_remitted: '2026-11-20', collection_batch_id: 'CBT-4' }),
@@ -6324,7 +6324,9 @@ test('Columnar: entries by remittance date grouped by MAS with their Fidelity; E
   assert.deepEqual(mine.groups.map((group) => group.mas), ['Ana Mas', 'Ben Mas'], 'by MAS; only the clerk branches; only remitted in the range');
   const [ana] = mine.groups;
   assert.deepEqual(ana.rows.map((row) => [row.orNumber, row.monthOf, row.nop, row.amount, row.percent, row.incentive, row.net]),
-    [['101 T', 'December 2026', '11', 350, 10, 35, 315], ['102 T', 'November 2026 to December 2026', '9 to 10', 700, 10, 70, 630]]);
+    [['101 T', 'December 2026', '11', 350, 10, 35, 315], ['102 T', 'November – December 2026', '9 to 10', 700, 10, 70, 630]], 'the month paid for, in words');
+  const { monthOfWords } = h.load('lib/columnar-rules.ts');
+  assert.deepEqual([monthOfWords('2026-12 to 2027-01'), monthOfWords('2026-01'), monthOfWords('')], ['December 2026 – January 2027', 'January 2026', '']);
   assert.deepEqual([ana.fidelity, ana.totals.amount, ana.totals.incentive, ana.totals.net, ana.totals.remit], [50, 1050, 105, 945, 995], 'Fidelity after the MAS, total remitted = net + Fidelity');
   assert.deepEqual([mine.totals.accounts, mine.totals.fidelity, mine.totals.remit], [3, 50, 1310]);
   assert.deepEqual((await get('kind=collections&from=2026-12-01&to=2026-12-03&mas=Ben Mas')).groups.map((group) => group.mas), ['Ben Mas'], 'one MAS');
