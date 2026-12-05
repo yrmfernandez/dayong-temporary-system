@@ -34,6 +34,13 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### December 1 cash counts for every Entry Clerk, so audits can be saved (2026-12-05)
+
+- **Asked:** "can you cash count all clerks reports in dec 1, because audits cant be save without cashcount, and they can't cash count in dec 1 because it's already audited, there is no reject report in daily report".
+- **Found:** saving an audit needs a confirmed cash count ([daily-audit.ts](../lib/daily-audit.ts) `assertCashCountConfirmed`), and a clerk can only record a count for today ([cash-position.ts](../lib/cash-position.ts) `recordCashCount`), so a clerk with none could not get one for Dec 1.
+- **Done (production data, no code change):** [fix-december1-cash-counts.mts](../scripts/fix-december1-cash-counts.mts) added a Confirmed count dated 2026-12-01 (decided by System (owner fix), no denominations, with a note) for each active Entry Clerk branch with no confirmed count on or before Dec 1: 61 counts. Each one is the opening cash that branch's Dec 1 report already showed (`cashHeldAtStart`: the Cash Beg typed on Dec 1, else 0). All are 0 except GARCIA, JASPER · STA. CRUZ at ₱11,104.20. BAUTISTA, JEEY · BAYUGAN already had one and was skipped. Before saving, the script compared every clerk's Dec 1 and Dec 4 report (all branches and each branch): 0 figures changed.
+- **Status:** done: counts on production, docs. In progress: none. To do (owner): save the Dec 1 audits; clerks still record today's real count of bills and coins for Finance to confirm.
+
 ### Columnar for Entry Clerks (2026-12-04)
 
 - **Asked:** "lets add columnar section for entry clerk roles. What is seen here is, displayed by remittance date (can be in range). column is by mas, then member list, or #, or date, plan/program/ month of, nop, amount, %, inc, net, then after each mas is the fedility". **Owner chose:** New Sales and Collections on different tabs; Entry Clerks see everything in their branches; Administrators and Finance also have it.
