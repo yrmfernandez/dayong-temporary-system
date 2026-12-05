@@ -6306,6 +6306,7 @@ test('Columnar: entries by date encoded grouped by MAS with their Fidelity; Entr
   h.rows.Employees = [[], ['DPE-0002', 'Clerk One', 'Toril', 'Entry Clerk', 'active']];
   await h.sync();
   await seedAccount({ program: 'DP-1', programName: 'Plan One', basePay: 350, doi: '2026-01-15', branch: 'Toril', mas: 'Ana Mas', surname: 'SANTOS', firstName: 'ANA' });
+  await seed('members', [{ member_id: 'MEM-2', member_number: 'PH-2', surname: 'ABAD', first_name: 'ZOE', middle_name: 'MARIE', name_extension: 'JR.' }]);
   const col = (id, fields) => ({ collection_id: id, collection_batch_id: 'CBT-1', enrollment_id: 'ENR-1', member_id: 'MEM-1', member_number: 'PH-1', program_id: 'DP-1', or_date: '2026-12-01', amount_collected: 350, remittance_amount: 315,
     month_from: '2026-12', month_to: '2026-12', nop_from: 11, nop_to: 11, status: 'Posted', branch: 'Toril', mas: 'Ana Mas', accountable_name: 'Ana Mas', date_remitted: '2026-12-02', encoded_at: '2026-12-02T02:00:00Z', encoded_by_employee_id: 'DPE-0003', encoded_by_name: 'Clerk Two', ...fields });
   await seed('collections', [
@@ -6316,6 +6317,9 @@ test('Columnar: entries by date encoded grouped by MAS with their Fidelity; Entr
     col('C5', { or_number: '105 T', encoded_at: '2026-11-20T02:00:00Z', collection_batch_id: 'CBT-4' }),
     // Remitted another day but encoded in the range: by date encoded, it is in (owner, December 4, 2026).
     col('C6', { or_number: '106 T', date_remitted: '2026-12-20', mas: 'Ben Mas', accountable_name: 'Ben Mas', collection_batch_id: 'CBT-5' }),
+    // Another member: first alphabetically on the same OR date, after a later OR date (owner, December 5, 2026: by OR date, then name).
+    col('C8', { or_number: '108 T', or_date: '2026-11-30', mas: 'Ben Mas', accountable_name: 'Ben Mas', collection_batch_id: 'CBT-7' }),
+    col('C7', { or_number: '107 T', member_id: 'MEM-2', member_number: 'PH-2', mas: 'Ben Mas', accountable_name: 'Ben Mas', collection_batch_id: 'CBT-6' }),
   ]);
   const route = h.load('app/api/columnar/route.ts');
   const get = async (query) => (await route.GET(new Request(`http://localhost/api/columnar?${query}`))).json();
@@ -6323,16 +6327,19 @@ test('Columnar: entries by date encoded grouped by MAS with their Fidelity; Entr
   const mine = await get('kind=collections&from=2026-12-01&to=2026-12-03');
   assert.equal(mine.success, true, mine.message);
   assert.deepEqual([mine.everyBranch, mine.branches], [false, ['Toril']]);
-  assert.deepEqual(mine.groups.map((group) => group.mas), ['Ana Mas', 'Ben Mas'], 'by MAS; only the clerk branches; only encoded in the range');
+  assert.deepEqual(mine.groups.map((group) => group.mas), ['Mas, Ana', 'Mas, Ben'], 'by MAS (SURNAME, FIRST); only the clerk branches; only encoded in the range');
   const [ana] = mine.groups;
   assert.deepEqual(ana.rows.map((row) => [row.orNumber, row.monthOf, row.nop, row.amount, row.percent, row.incentive, row.net]),
     [['101 T', 'December 2026', '11', 350, 10, 35, 315], ['102 T', 'November – December 2026', '9 to 10', 700, 10, 70, 630]], 'the month paid for, in words');
-  const { monthOfWords } = h.load('lib/columnar-rules.ts');
+  assert.equal(ana.rows[0].memberName, 'SANTOS, ANA', 'the member as SURNAME, FIRST (owner, December 5, 2026)');
+  const { monthOfWords, surnameFirst } = h.load('lib/columnar-rules.ts');
+  assert.deepEqual(['BAUTISTA, JO-ANN E.', 'DELA CRUZ, JUAN P. JR.', 'MELINDA M. JIMENEZ', 'HAROLD GULTIANO', 'ESTELITA SANOPAO GUANZON', 'PACIOS, CIARA JOI', 'DTO'].map(surnameFirst),
+    ['BAUTISTA, JO-ANN', 'DELA CRUZ, JUAN JR.', 'JIMENEZ, MELINDA', 'GULTIANO, HAROLD', 'ESTELITA SANOPAO GUANZON', 'PACIOS, CIARA JOI', 'DTO'], 'middle names out, extension kept; three words without a comma as saved');
   assert.deepEqual([monthOfWords('2026-12 to 2027-01'), monthOfWords('2026-01'), monthOfWords('')], ['December 2026 – January 2027', 'January 2026', '']);
   assert.deepEqual([ana.fidelity, ana.totals.amount, ana.totals.incentive, ana.totals.net, ana.totals.remit], [50, 1050, 105, 945, 995], 'Fidelity after the MAS, total remitted = net + Fidelity');
-  assert.deepEqual(mine.groups[1].rows.map((row) => row.orNumber), ['103 T', '106 T'], 'remitted later, encoded in the range');
-  assert.deepEqual([mine.totals.accounts, mine.totals.fidelity, mine.totals.remit], [4, 50, 1625]);
-  assert.deepEqual((await get('kind=collections&from=2026-12-01&to=2026-12-03&mas=Ben Mas')).groups.map((group) => group.mas), ['Ben Mas'], 'one MAS');
+  assert.deepEqual(mine.groups[1].rows.map((row) => [row.memberName, row.orNumber]), [['SANTOS, ANA', '108 T'], ['ABAD, ZOE JR.', '107 T'], ['SANTOS, ANA', '103 T'], ['SANTOS, ANA', '106 T']], 'by OR date, then member alphabetically (extension kept, no middle name), then OR; remitted later, encoded in the range');
+  assert.deepEqual([mine.totals.accounts, mine.totals.fidelity, mine.totals.remit], [6, 50, 2255]);
+  assert.deepEqual((await get('kind=collections&from=2026-12-01&to=2026-12-03&mas=Mas, Ben')).groups.map((group) => group.mas), ['Mas, Ben'], 'one MAS');
   assert.match((await get('kind=collections&from=2026-12-01&to=2026-12-03&branch=Calinan')).message, /one of your branches/);
   assert.match((await get('kind=collections&from=2026-01-01&to=2026-12-03')).message, /at most 93 days/);
   assert.deepEqual((await get('kind=sales&from=2026-12-01&to=2026-12-03')).groups, [], 'New Sales on their own tab');
@@ -6340,7 +6347,7 @@ test('Columnar: entries by date encoded grouped by MAS with their Fidelity; Entr
   for (const role of [{ name: 'admin', roleNames: ['Administrator'], permissions: { manageUsers: true } }, { name: 'fin', roleNames: ['Finance'], permissions: {} }]) {
     h.setUser({ userId: 'U9', employeeId: 'DPE-0009', ...role });
     const all = await get('kind=collections&from=2026-12-01&to=2026-12-03');
-    assert.deepEqual([all.everyBranch, all.groups.map((group) => group.mas)], [true, ['Ana Mas', 'Ben Mas', 'Cal Mas']], `${role.roleNames[0]} sees every branch`);
+    assert.deepEqual([all.everyBranch, all.groups.map((group) => group.mas)], [true, ['Mas, Ana', 'Mas, Ben', 'Mas, Cal']], `${role.roleNames[0]} sees every branch`);
   }
   h.setUser({ userId: 'U7', employeeId: 'DPE-0007', name: 'Mas', roleNames: ['MAS'], permissions: {} });
   assert.equal((await route.GET(new Request('http://localhost/api/columnar'))).status, 403, 'a MAS has no Columnar');

@@ -33,6 +33,8 @@ export type DayEntry = {
   id: string;
   memberNumber: string;
   memberName: string;
+  /** "SURNAME, FIRST JR." (the extension kept, no middle name), for lists such as the Columnar (owner, December 5, 2026). */
+  memberSurnameFirst?: string;
   program: string;
   branch: string;
   /** The MAS or Collector accountable for the cash. */
@@ -150,6 +152,8 @@ export async function getEntriesForRange(from: string, to: string, mode: TodayMo
   ]);
   const programNames = new Map(programs.slice(1).map((row) => [text(row[0]), text(row[2]) || text(row[1])]));
   const memberNames = new Map(members.slice(1).map((row) => [text(row[0]), `${text(row[3])} ${text(row[2])}`.trim()]));
+  const surnameFirst = (surname: unknown, first: unknown, extension: unknown) => [text(surname), [text(first), text(extension)].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+  const memberSurnames = new Map(members.slice(1).map((row) => [text(row[0]), surnameFirst(row[2], row[3], row[5])]));
   const slipRows = new Map(remittances.slice(1).filter((row) => text(row[0])).map((row) => [text(row[0]), row]));
   const slipStamp = (id: string) => { const row = slipRows.get(id); return row ? `${text(row[3])}${text(row[26]) ? ` ${text(row[26])}` : ""}` : ""; };
   const peso = (value: number) => value.toLocaleString("en-PH", { style: "currency", currency: "PHP" });
@@ -191,7 +195,7 @@ export async function getEntriesForRange(from: string, to: string, mode: TodayMo
       const memberName = `${text(row[7])} ${text(row[6])}`.trim(), orDate = text(row[30]).slice(0, 10) || manilaDateOf(text(row[1]));
       const dateRemitted = text(row[4]).slice(0, 10), recordedOn = manilaDateOf(text(row[1]));
       return entry({
-        kind: "New Sale", id: text(row[0]), memberNumber: text(row[5]), memberName,
+        kind: "New Sale", id: text(row[0]), memberNumber: text(row[5]), memberName, memberSurnameFirst: surnameFirst(row[6], row[7], row[9]),
         program: programNames.get(text(row[21])) || text(row[21]), branch: text(row[2]), person: text(row[3]),
         orNumber: text(row[29]), orDate, applicationNumber: text(row[28]), notes: text(row[27]), monthOf: text(row[22]).slice(0, 7), nop: "1",
         amount, incentive: Math.max(0, round(amount - remittance)), forfeitedIncentive: number(row[43]), noIncentiveReason: reasonAt(row, saleNoIncentive),
@@ -224,7 +228,7 @@ export async function getEntriesForRange(from: string, to: string, mode: TodayMo
       const months = text(row[11]) === text(row[12]) ? text(row[11]) : `${text(row[11])} to ${text(row[12])}`;
       const nop = text(row[13]) === text(row[14]) ? text(row[13]) : `${text(row[13])} to ${text(row[14])}`;
       return entry({
-        kind: "Collection", id: text(row[0]), memberNumber: text(row[4]), memberName,
+        kind: "Collection", id: text(row[0]), memberNumber: text(row[4]), memberName, memberSurnameFirst: memberSurnames.get(text(row[3])) ?? "",
         program: programNames.get(text(row[5])) || text(row[5]), branch: text(row[6]), person: text(row[32]) === "DTO" || text(row[25]) === "DTO" ? "DTO" : text(row[31]) || text(row[7]), // a DTO payment shows DTO, not the clerk or MAS (owner, October 13, 2026)
         orNumber: text(row[8]), orDate, applicationNumber: "", notes: "", monthOf: months, nop,
         amount, incentive: Math.max(0, round(amount - remittance)), forfeitedIncentive: number(row[38]), noIncentiveReason: reasonAt(row, collectionNoIncentive), differentIncentive: differentAt(row), differentIncentiveLabel: differentText(row),

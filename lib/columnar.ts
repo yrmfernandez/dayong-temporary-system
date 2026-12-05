@@ -1,7 +1,7 @@
 import { getBranches } from "@/lib/google-sheets-data";
 import { inventoryBranches } from "@/lib/inventory";
 import { getEntriesForRange, type DayEntry } from "@/lib/todays-entries";
-import { monthOfWords, type ColumnarGroup, type ColumnarKind, type ColumnarRow } from "@/lib/columnar-rules";
+import { monthOfWords, surnameFirst, type ColumnarGroup, type ColumnarKind, type ColumnarRow } from "@/lib/columnar-rules";
 
 export * from "@/lib/columnar-rules";
 
@@ -29,7 +29,8 @@ export async function columnarBranches(viewer: { employeeId: string; everyBranch
 }
 
 const toRow = (entry: DayEntry): ColumnarRow => ({
-  id: entry.id, memberName: entry.memberName, memberNumber: entry.memberNumber,
+  // SURNAME, FIRST with the extension, no middle name (owner, December 5, 2026).
+  id: entry.id, memberName: entry.memberSurnameFirst || surnameFirst(entry.memberName), memberNumber: entry.memberNumber,
   orNumber: entry.kind === "New Sale" ? entry.orNumber || entry.applicationNumber : entry.orNumber,
   date: entry.orDate, dateRemitted: entry.dateRemitted || entry.remittedAt.slice(0, 10), branch: entry.branch, program: entry.program,
   // The month(s) the member paid for, in words (owner, December 4, 2026).
@@ -53,13 +54,16 @@ export async function columnarReport(viewer: { employeeId: string; everyBranch: 
   const kind = input.kind === "sales" ? "New Sale" : "Collection";
   const inRange = (entry: DayEntry) => { const day = entry.encodedAt.slice(0, 10); return day >= input.from && day <= input.to; };
   const chosen = entries.filter((entry) => entry.kind === kind && inRange(entry) && (!scope.length || scope.some((name) => same(name, entry.branch))));
-  const masNames = [...new Set(chosen.map((entry) => entry.person || "(no MAS)"))].sort((a, b) => a.localeCompare(b));
-  const shown = text(input.mas) ? chosen.filter((entry) => same(entry.person || "(no MAS)", input.mas)) : chosen;
+  // The MAS as SURNAME, FIRST too (owner, December 5, 2026); the filter and the groups use the name shown.
+  const masOf = (entry: DayEntry) => surnameFirst(entry.person) || "(no MAS)";
+  const masNames = [...new Set(chosen.map(masOf))].sort((a, b) => a.localeCompare(b));
+  const shown = text(input.mas) ? chosen.filter((entry) => same(masOf(entry), input.mas)) : chosen;
 
   const byMas = new Map<string, DayEntry[]>();
-  for (const entry of shown) { const key = entry.person || "(no MAS)"; byMas.set(key, [...(byMas.get(key) ?? []), entry]); }
+  for (const entry of shown) { const key = masOf(entry); byMas.set(key, [...(byMas.get(key) ?? []), entry]); }
   const groups: ColumnarGroup[] = [...byMas.entries()].sort(([a], [b]) => (a === "DTO" ? 1 : 0) - (b === "DTO" ? 1 : 0) || a.localeCompare(b)).map(([mas, list]) => {
-    const rows = list.map(toRow).sort((a, b) => a.date.localeCompare(b.date) || a.orNumber.localeCompare(b.orNumber, undefined, { numeric: true }));
+    // By OR date, then member alphabetically, then OR no. (owner, December 5, 2026: "sorted by or date, then by name").
+    const rows = list.map(toRow).sort((a, b) => a.date.localeCompare(b.date) || a.memberName.localeCompare(b.memberName) || a.orNumber.localeCompare(b.orNumber, undefined, { numeric: true }));
     const amount = round(rows.reduce((sum, row) => sum + row.amount, 0)), incentive = round(rows.reduce((sum, row) => sum + row.incentive, 0));
     const fidelity = round(list.reduce((sum, entry) => sum + entry.fidelity, 0));
     return { mas, rows, fidelity, totals: { accounts: rows.length, amount, incentive, net: round(amount - incentive), remit: round(amount - incentive + fidelity) } };

@@ -16,6 +16,32 @@ export function monthOfWords(value: string) {
   if (first === last) return `${a.month} ${a.year}`;
   return a.year === b.year ? `${a.month} – ${b.month} ${b.year}` : `${a.month} ${a.year} – ${b.month} ${b.year}`;
 }
+const EXTENSIONS = new Set(["JR", "SR", "II", "III", "IV"]);
+const isInitial = (word: string) => /^[A-Z]\.?$/i.test(word);
+const isExtension = (word: string) => EXTENSIONS.has(word.replace(/\./g, "").toUpperCase());
+
+/**
+ * A person's name as SURNAME, FIRST with the extension and without the middle name (owner, December 5, 2026: "surename
+ * first followed by name separated by comma include the extension, middle name not. apply also in the mas name").
+ * For names saved as one text (the MAS on an entry): "BAUTISTA, JO-ANN E." is BAUTISTA, JO-ANN (a middle initial after
+ * the first name is dropped); "MELINDA M. JIMENEZ" and "HAROLD GULTIANO" are JIMENEZ, MELINDA and GULTIANO, HAROLD. A name
+ * with no comma and more than two words (first, middle and surname cannot be told apart) is shown as saved.
+ */
+export function surnameFirst(name: string) {
+  const value = name.replace(/\s+/g, " ").trim();
+  if (!value || value === "DTO" || value.startsWith("(")) return value;
+  if (value.includes(",")) {
+    const [surname, ...rest] = value.split(",");
+    const words = rest.join(" ").trim().split(" ").filter(Boolean);
+    const extension = words.filter(isExtension), given = words.filter((word, index) => !isExtension(word) && !(index > 0 && isInitial(word)));
+    return [surname.trim(), [...given, ...extension].join(" ")].filter(Boolean).join(", ");
+  }
+  const words = value.split(" ").filter((word) => !isInitial(word));
+  const extension = words.filter(isExtension), plain = words.filter((word) => !isExtension(word));
+  if (plain.length !== 2) return value;
+  return `${plain[1]}, ${[plain[0], ...extension].join(" ")}`;
+}
+
 export type ColumnarRow = {
   id: string; memberName: string; memberNumber: string; orNumber: string; date: string; dateRemitted: string; branch: string; program: string;
   monthOf: string; nop: string; amount: number; percent: number; incentive: number; net: number; note: string;
