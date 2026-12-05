@@ -7657,7 +7657,7 @@ test('Deceased Members: an Entry Clerk encodes records with checklists, services
 
   h.setUser(clerk);
   assert.match((await patch({ action: 'remove', id: record.id, reason: 'Mistake' })).message, /confirmed/, 'a confirmed record is not removed by the clerk');
-  assert.match((await patch({ action: 'update', id: record.id, ...base, dateOfDeath: '2026-01-14' })).message, /member and date of death stay/);
+  assert.match((await patch({ action: 'update', id: record.id, ...base, dateOfDeath: '2026-01-14' })).message, /date of death stay/);
   const later = await patch({ action: 'update', id: record.id, ...base, claims: ['Flower'], dateOfRelease: '2026-01-22' });
   assert.deepEqual([later.record.reviewStatus, later.record.claims], ['Confirmed', ['Flower']], 'other fields still change and it stays confirmed');
   const fixed = await patch({ action: 'update', id: typed.record.id, ...base, masEmployeeId: '', masName: 'Old Mas', memberId: '', deceasedName: 'REYES, PEDRO', dateOfDeath: '2026-02-01', requirements: ['Certified true copy of death certificate'] });
@@ -7673,6 +7673,64 @@ test('Deceased Members: an Entry Clerk encodes records with checklists, services
   h.setUser(mas);
   assert.equal((await route.GET(new Request('http://localhost/api/deceased-members'))).status, 403, 'a MAS has no Deceased Members');
   assert.equal((await route.POST(request(base))).status, 403);
+});
+
+test('Deceased Members: a beneficiary who died on the member\'s program leaves the member Active and ends only that account (December 5, 2026)', async () => {
+  await seed('branches', [{ branch_id: 'BR-1', branch_name_code: 'Toril' }]);
+  await seed('employees', [
+    { employee_id: 'DPE-0002', full_name: 'Clerk One', primary_branch: 'Toril' }, { employee_id: 'DPE-0005', full_name: 'Fin Person' },
+    { employee_id: 'DPE-0008', full_name: 'Mas Toril', primary_branch: 'Toril', operational_roles: 'MAS', employment_status: 'active' },
+  ]);
+  await seed('programs', [{ program_id: 'P1', program_code: 'A', program_name: 'Program A', base_pay: 350 }, { program_id: 'P2', program_code: 'B', program_name: 'Program B', base_pay: 500 }]);
+  await seed('members', [{ member_id: 'M1', member_number: 'PH-1', surname: 'SANTOS', first_name: 'MARIA', status: 'Active' }]);
+  await seed('member_programs', [
+    { enrollment_id: 'E1', member_id: 'M1', member_number: 'PH-1', program_id: 'P1', branch: 'Toril', mas: 'Mas Toril', status: 'Active' },
+    { enrollment_id: 'E2', member_id: 'M1', member_number: 'PH-1', program_id: 'P2', branch: 'Toril', mas: 'Mas Toril', status: 'Active' },
+  ]);
+  const clerk = { userId: 'U2', employeeId: 'DPE-0002', name: 'Clerk One', roleNames: ['Entry Clerk'], permissions: {} };
+  const finance = { userId: 'U5', employeeId: 'DPE-0005', name: 'Fin Person', roleNames: ['Finance'], permissions: {} };
+  const h = harness(clerk);
+  const route = h.load('app/api/deceased-members/route.ts');
+  const post = async (body) => (await route.POST(request(body))).json();
+  const patch = async (body) => (await route.PATCH(request(body))).json();
+  const base = { deceasedIs: 'Beneficiary', masEmployeeId: 'DPE-0008', masName: 'Mas Toril', memberId: 'M1', memberName: 'SANTOS, MARIA', deceasedName: 'SANTOS, PEDRO', beneficiaryRelationship: 'Son', programId: 'P1', convertedToServices: 'no', dateOfDeath: '2026-11-20' };
+  assert.match((await post({ ...base, beneficiaryRelationship: '' })).message, /who the beneficiary was/);
+  assert.match((await post({ ...base, memberName: '' })).message, /Choose the member/);
+  assert.match((await post({ ...base, deceasedName: 'SANTOS, MARIA' })).message, /same name/);
+  const saved = await post(base);
+  assert.equal(saved.success, true, saved.message);
+  assert.deepEqual([saved.record.deceasedIs, saved.record.memberName, saved.record.beneficiaryRelationship, saved.record.deceasedName], ['Beneficiary', 'SANTOS, MARIA', 'Son', 'SANTOS, PEDRO']);
+
+  const accounts = async () => (await query("select enrollment_id, status, deactivated_on is not null as ended from member_programs order by enrollment_id")).map((row) => [row.enrollment_id, row.status, row.ended]);
+  const memberStatus = async () => (await query("select status, died_on from members where member_id = 'M1'"))[0];
+  // An entry still waiting on a remittance holds the confirmation back.
+  await seed('collections', [{ collection_id: 'C1', collection_batch_id: 'CBT-1', enrollment_id: 'E1', member_id: 'M1', member_number: 'PH-1', program_id: 'P1', amount_collected: 350, status: 'Posted', remittance_status: 'Outstanding' }]);
+  h.setUser(finance);
+  assert.match((await patch({ action: 'confirm', id: saved.record.id })).message, /waiting on a remittance/);
+  await query("update collections set remittance_status = 'Remitted' where collection_id = 'C1'");
+  const confirmed = await patch({ action: 'confirm', id: saved.record.id });
+  assert.equal(confirmed.success, true, confirmed.message);
+  assert.match(confirmed.message, /not marked Deceased.*account \(E1\) is ended/);
+  assert.deepEqual(await memberStatus(), { status: 'Active', died_on: null }, 'the member stays Active');
+  assert.deepEqual(await accounts(), [['E1', 'Deactivated', true], ['E2', 'Active', false]], 'only the account of the program used ends');
+  assert.equal(confirmed.record.accountEnrollmentId, 'E1');
+  assert.deepEqual(await query("select reason, after_json->>'status' as status from record_corrections where module = 'Program account status' and record_id = 'E1'"), [{ reason: `Used for the deceased beneficiary SANTOS, PEDRO (Deceased Members record ${saved.record.id}, confirmed by Fin Person)`, status: 'Deactivated' }]);
+
+  h.setUser(clerk);
+  assert.match((await patch({ action: 'update', id: saved.record.id, ...base, deceasedIs: 'Member', deceasedName: 'SANTOS, MARIA' })).message, /who died/, 'a confirmed record keeps who died');
+
+  h.setUser(finance);
+  const reopened = await patch({ action: 'reopen', id: saved.record.id, note: 'Wrong program' });
+  assert.match(reopened.message, /open again/);
+  assert.deepEqual(await accounts(), [['E1', 'Active', false], ['E2', 'Active', false]], 'reopening opens the account again');
+  assert.equal(reopened.record.accountEnrollmentId, '');
+
+  // A typed member: no account ends.
+  h.setUser(clerk);
+  const typed = await post({ ...base, memberId: '', memberName: 'REYES, ANA', deceasedName: 'REYES, JOSE', dateOfDeath: '2026-11-21' });
+  h.setUser(finance);
+  assert.match((await patch({ action: 'confirm', id: typed.record.id })).message, /typed, not picked, so no account was ended/);
+  assert.deepEqual(await accounts(), [['E1', 'Active', false], ['E2', 'Active', false]]);
 });
 
 test('Deceased Members: the full payment for services goes to the Entry Clerk report the day it is recorded, cash or by bank (December 4, 2026)', async () => {

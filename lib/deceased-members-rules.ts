@@ -43,8 +43,20 @@ export type DeceasedRecord = {
   status: "Active" | "Removed"; removedReason: string; removedAt: string; addedAt: string; updatedAt: string;
   /** Pending until an Administrator or Finance user confirms it; a picked member is marked Deceased only then. */
   reviewStatus: DeceasedReview; reviewNote: string; reviewedBy: string; reviewedAt: string;
+  /**
+   * Who died (owner, December 5, 2026): the member, or a beneficiary the member used the program for. For a beneficiary,
+   * deceasedName is the beneficiary and memberName the member, who stays as they are; confirming ends only the account
+   * used (accountEnrollmentId once ended).
+   */
+  deceasedIs: DeceasedIs; memberName: string; beneficiaryRelationship: string; accountEnrollmentId: string;
   files: DeceasedFile[];
 };
+export const DECEASED_IS = ["Member", "Beneficiary"] as const;
+export type DeceasedIs = (typeof DECEASED_IS)[number];
+export const isBeneficiary = (record: Pick<DeceasedRecord, "deceasedIs">) => record.deceasedIs === "Beneficiary";
+/** "Beneficiary of SANTOS, MARIA (Son)" for a beneficiary; "" for a member. */
+export const beneficiaryOf = (record: Pick<DeceasedRecord, "deceasedIs" | "memberName" | "beneficiaryRelationship">) =>
+  isBeneficiary(record) ? `Beneficiary of ${record.memberName || "the member"}${record.beneficiaryRelationship ? ` (${record.beneficiaryRelationship})` : ""}` : "";
 export type DeceasedReview = "Pending" | "Confirmed" | "Rejected";
 export const DECEASED_REVIEW_LABELS: Record<DeceasedReview, string> = { Pending: "Waiting for confirmation", Confirmed: "Confirmed", Rejected: "Rejected" };
 

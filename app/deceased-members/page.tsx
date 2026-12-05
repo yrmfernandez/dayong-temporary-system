@@ -18,8 +18,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { parseJsonResponse } from "@/lib/api-response";
 import { formatDate } from "@/lib/date-format";
 import {
-  DECEASED_FILE_ACCEPT, DECEASED_FILE_TYPES, DECEASED_REVIEW_LABELS, listWithOther, MAX_DECEASED_FILE_BYTES, missingRequirements, serviceLabel,
-  type DeceasedFile, type DeceasedRecord, type DeceasedReview,
+  beneficiaryOf, DECEASED_FILE_ACCEPT, DECEASED_FILE_TYPES, DECEASED_REVIEW_LABELS, isBeneficiary, listWithOther, MAX_DECEASED_FILE_BYTES, missingRequirements, serviceLabel,
+  type DeceasedFile, type DeceasedIs, type DeceasedRecord, type DeceasedReview,
 } from "@/lib/deceased-members-rules";
 import { formatPeso } from "@/lib/money";
 import { useLiveRefresh } from "@/lib/use-live-refresh";
@@ -35,6 +35,7 @@ type Data = {
 type MemberChoice = { id: string; number: string; name: string; programIds: string[]; statuses: string[] };
 type Draft = {
   branch: string; masEmployeeId: string; masName: string; memberId: string; deceasedName: string; programId: string;
+  deceasedIs: DeceasedIs; memberName: string; beneficiaryRelationship: string;
   convertedToServices: "" | "yes" | "no"; nop: string; totalMonthlyDeposit: string; dateOfDeath: string;
   requirements: string[]; requirementsOther: string; claims: string[]; claimsOther: string;
   service: string; serviceOther: string; fullPaymentAmount: string; fullPaymentPaidBy: string; fullPaymentReference: string; dateOfRelease: string; remarks: string;
@@ -48,11 +49,12 @@ const fileUrl = (id: string, download = false) => `/api/deceased-members/files?i
 const reviewTone = { Pending: "warning", Confirmed: "success", Rejected: "danger" } as const;
 
 const emptyDraft = (branch: string): Draft => ({
-  branch, masEmployeeId: "", masName: "", memberId: "", deceasedName: "", programId: "", convertedToServices: "", nop: "", totalMonthlyDeposit: "", dateOfDeath: "",
+  branch, masEmployeeId: "", masName: "", memberId: "", deceasedName: "", programId: "", deceasedIs: "Member", memberName: "", beneficiaryRelationship: "", convertedToServices: "", nop: "", totalMonthlyDeposit: "", dateOfDeath: "",
   requirements: [], requirementsOther: "", claims: [], claimsOther: "", service: "", serviceOther: "", fullPaymentAmount: "", fullPaymentPaidBy: "", fullPaymentReference: "", dateOfRelease: "", remarks: "",
 });
 const draftOf = (record: DeceasedRecord): Draft => ({
   branch: record.branch, masEmployeeId: record.masEmployeeId, masName: record.masName, memberId: record.memberId, deceasedName: record.deceasedName, programId: record.programId,
+  deceasedIs: record.deceasedIs, memberName: record.memberName, beneficiaryRelationship: record.beneficiaryRelationship,
   convertedToServices: record.convertedToServices ? "yes" : "no", nop: record.nop === null ? "" : String(record.nop),
   totalMonthlyDeposit: record.totalMonthlyDeposit === null ? "" : String(record.totalMonthlyDeposit), dateOfDeath: record.dateOfDeath,
   requirements: [...record.requirements, ...(record.requirementsOther ? [OTHER] : [])], requirementsOther: record.requirementsOther,
@@ -156,7 +158,7 @@ function MyRecords({ data, showRemoved, setShowRemoved, say, reload, busyRef }: 
   const [branch, setBranch] = useState("");
   const query = search.trim().toLowerCase();
   const shown = data.records.filter((record) => (!branch || record.branch === branch)
-    && (!query || `${record.deceasedName} ${record.programName} ${record.masName} ${record.remarks}`.toLowerCase().includes(query)));
+    && (!query || `${record.deceasedName} ${record.memberName} ${record.programName} ${record.masName} ${record.remarks}`.toLowerCase().includes(query)));
   const formRef = useRef<HTMLDivElement>(null);
   const open = (target: DeceasedRecord | "new") => { setEditing(target); requestAnimationFrame(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })); };
 
@@ -253,7 +255,8 @@ function RecordForm({ data, record, say, busyRef, onDone, onCancel }: {
 
   function pickMember(id: string) {
     const picked = members.find((item) => item.id === id);
-    setDraft((current) => ({ ...current, memberId: id, deceasedName: picked?.name ?? "", programId: picked?.programIds.length === 1 ? picked.programIds[0] : picked?.programIds.includes(current.programId) ? current.programId : "" }));
+    // For a beneficiary the picked member owns the program; the deceased beneficiary's name is typed apart.
+    setDraft((current) => ({ ...current, memberId: id, ...(current.deceasedIs === "Beneficiary" ? { memberName: picked?.name ?? "" } : { deceasedName: picked?.name ?? "" }), programId: picked?.programIds.length === 1 ? picked.programIds[0] : picked?.programIds.includes(current.programId) ? current.programId : "" }));
   }
   function pickMas(value: string) {
     if (value === OTHER_MAS) { setOtherMas(true); setDraft((current) => ({ ...current, masEmployeeId: "", masName: "", memberId: "" })); return; }
@@ -299,9 +302,10 @@ function RecordForm({ data, record, say, busyRef, onDone, onCancel }: {
   }
 
   const converted = draft.convertedToServices === "yes";
+  const beneficiary = draft.deceasedIs === "Beneficiary";
   return <Card className="duration-200 animate-in fade-in-0 slide-in-from-top-1">
     <CardHeader className="border-b"><div className="flex items-center justify-between gap-2">
-      <CardTitle>{record ? `Edit: ${record.deceasedName}` : "Encode a deceased member"}</CardTitle>
+      <CardTitle>{record ? `Edit: ${record.deceasedName}` : "Encode a deceased member or beneficiary"}</CardTitle>
       <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={Boolean(busy)}><X className="mr-1 size-4" />Close</Button>
     </div></CardHeader>
     <CardContent className="pt-4">
@@ -327,20 +331,39 @@ function RecordForm({ data, record, say, busyRef, onDone, onCancel }: {
                   <option value={OTHER_MAS}>Other MAS (type the name)…</option>
                 </select>}
             </div>
+            <div className="space-y-1 md:col-span-12">
+              <Label>Who died?</Label>
+              <div className="inline-flex rounded-lg border bg-background p-0.5" role="radiogroup" aria-label="Who died">
+                {(["Member", "Beneficiary"] as const).map((option) => <button key={option} type="button" role="radio" aria-checked={draft.deceasedIs === option} disabled={locked}
+                  className={`rounded-md px-4 py-1.5 text-sm font-medium transition-colors ${draft.deceasedIs === option ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
+                  onClick={() => setDraft((current) => current.deceasedIs === option ? current : ({ ...current, deceasedIs: option, memberId: "", memberName: "", deceasedName: "", beneficiaryRelationship: "" }))}>{option === "Member" ? "The member" : "A beneficiary of the member"}</button>)}
+              </div>
+              {beneficiary && <p className="text-xs text-muted-foreground">The member used their program for a beneficiary who died. The member is not marked Deceased; once confirmed, only that program account ends.</p>}
+            </div>
             <div className="space-y-1 md:col-span-5">
-              <div className="flex items-center justify-between gap-2"><Label htmlFor="dm-name">Name of the deceased member / beneficiary</Label>
+              <div className="flex items-center justify-between gap-2"><Label htmlFor="dm-name">{beneficiary ? "Member (whose program was used)" : "Name of the deceased member"}</Label>
                 {!locked && <button type="button" className="text-xs font-medium text-primary hover:underline" onClick={() => { setTypingName((current) => !current); setDraft((current) => ({ ...current, memberId: "" })); }}>{typingName ? "Pick from the list" : "Type the name instead"}</button>}</div>
-              {locked ? <Input id="dm-name" className="h-9" value={draft.deceasedName} disabled />
+              {locked ? <Input id="dm-name" className="h-9" value={beneficiary ? draft.memberName : draft.deceasedName} disabled />
                 : typingName
-                ? <Input id="dm-name" className="h-9" value={draft.deceasedName} onChange={(event) => setDraft((current) => ({ ...current, memberId: "", deceasedName: event.target.value }))} placeholder="Surname, First name Middle name" />
+                ? <Input id="dm-name" className="h-9" value={beneficiary ? draft.memberName : draft.deceasedName} onChange={(event) => { const value = event.target.value; setDraft((current) => ({ ...current, memberId: "", ...(beneficiary ? { memberName: value } : { deceasedName: value }) })); }} placeholder="Surname, First name Middle name" />
                 : <SearchSelect id="dm-name" className="h-9" options={members.map((item) => ({ value: item.id, label: item.name, description: [item.number, item.statuses.filter(Boolean).join(", ")].filter(Boolean).join(" · ") }))}
                   value={draft.memberId} onValueChange={pickMember} disabled={!draft.masName}
                   placeholder={!draft.masName ? "Choose the MAS first" : membersLoading ? "Loading members..." : "Search the member"}
                   emptyText={membersLoading ? "Loading members..." : "No member found. Use Type the name instead."} />}
-              <p className="text-xs text-muted-foreground">{locked ? "Confirmed: this member is marked Deceased. Finance or an Administrator reopens the record to change the member or the date of death."
+              <p className="text-xs text-muted-foreground">{beneficiary
+                ? (locked ? "Confirmed: the member stays as they are; the program account used was ended. Finance or an Administrator reopens the record to change it."
+                  : draft.memberId ? "When Finance or an Administrator confirms this record, this member's account of the program below ends. The member stays Active."
+                    : typingName ? "A typed name is not linked to a member, so no account ends. Pick from the list when the member is there." : "")
+                : locked ? "Confirmed: this member is marked Deceased. Finance or an Administrator reopens the record to change the member or the date of death."
                 : draft.memberId ? "When Finance or an Administrator confirms this record, this member is marked Deceased."
                   : typingName ? "A typed name is not linked to a member, so no member status changes. Pick from the list when the member is there." : ""}</p>
             </div>
+            {beneficiary && <>
+              <div className="space-y-1 md:col-span-4"><Label htmlFor="dm-beneficiary">Name of the deceased beneficiary</Label>
+                <Input id="dm-beneficiary" className="h-9" value={draft.deceasedName} onChange={(event) => set("deceasedName", event.target.value)} placeholder="Surname, First name Middle name" /></div>
+              <div className="space-y-1 md:col-span-3"><Label htmlFor="dm-relationship">Relationship to the member</Label>
+                <Input id="dm-relationship" className="h-9" value={draft.beneficiaryRelationship} onChange={(event) => set("beneficiaryRelationship", event.target.value)} placeholder="Son, mother, spouse..." /></div>
+            </>}
             <div className="space-y-1 md:col-span-4">
               <Label htmlFor="dm-program">Program</Label>
               <select id="dm-program" className={field} value={draft.programId} onChange={(event) => set("programId", event.target.value)}>
@@ -463,7 +486,7 @@ function RecordRow({ record, showBranch, showClerk, actions }: { record: Decease
     <button type="button" onClick={() => setOpen((current) => !current)} aria-expanded={open} className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-left">
       <div className="min-w-0 flex-1">
         <p className="truncate font-semibold">{record.deceasedName}</p>
-        <p className="truncate text-xs text-muted-foreground">{[record.programName, showBranch ? record.branch : "", record.masName ? `MAS ${record.masName}` : "", showClerk ? `by ${record.employeeName}` : ""].filter(Boolean).join(" · ")}</p>
+        <p className="truncate text-xs text-muted-foreground">{[beneficiaryOf(record), record.programName, showBranch ? record.branch : "", record.masName ? `MAS ${record.masName}` : "", showClerk ? `by ${record.employeeName}` : ""].filter(Boolean).join(" · ")}</p>
       </div>
       <span className="text-sm tabular-nums text-muted-foreground">Died {formatDate(record.dateOfDeath)}</span>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -479,6 +502,8 @@ function RecordRow({ record, showBranch, showClerk, actions }: { record: Decease
       <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2 lg:grid-cols-4">
         <Detail label="Branch" value={record.branch} />
         <Detail label="MAS" value={record.masName} />
+        <Detail label="Who died" value={isBeneficiary(record) ? `Beneficiary${record.beneficiaryRelationship ? ` (${record.beneficiaryRelationship})` : ""}` : "The member"} />
+        {isBeneficiary(record) && <Detail label="Member (program used)" value={`${record.memberName}${record.accountEnrollmentId ? ` · account ${record.accountEnrollmentId} ended` : ""}`} />}
         <Detail label="Program" value={record.programName} />
         <Detail label="Date of death" value={formatDate(record.dateOfDeath)} />
         <Detail label="NOP" value={record.nop === null ? "" : String(record.nop)} />
@@ -513,10 +538,14 @@ function RecordRow({ record, showBranch, showClerk, actions }: { record: Decease
 function ReviewNote({ record }: { record: DeceasedRecord }) {
   if (record.status === "Removed") return null;
   const by = record.reviewedBy ? ` by ${record.reviewedBy}${record.reviewedAt ? ` on ${formatDate(record.reviewedAt)}` : ""}` : "";
-  const linked = Boolean(record.memberId);
+  const linked = Boolean(record.memberId), beneficiary = isBeneficiary(record);
+  const pendingEffect = beneficiary ? (linked ? ` ${record.memberName} stays Active; their ${record.programName || "program"} account ends once it is confirmed.` : " The member was typed, so no account will end.")
+    : linked ? " The member is marked Deceased once it is confirmed." : " The name was typed, so no member status will change.";
+  const confirmedEffect = beneficiary ? ` ${record.memberName} stays as they are.${record.accountEnrollmentId ? ` Their ${record.programName || "program"} account (${record.accountEnrollmentId}) was ended.` : ""}`
+    : linked ? " The member is marked Deceased with this date of death." : "";
   const text: Record<DeceasedReview, string> = {
-    Pending: `Waiting for Finance or an Administrator to confirm it.${linked ? " The member is marked Deceased once it is confirmed." : " The name was typed, so no member status will change."}${record.reviewNote ? ` Reopened${by}: ${record.reviewNote}` : ""}`,
-    Confirmed: `Confirmed${by}.${linked ? " The member is marked Deceased with this date of death." : ""}${record.reviewNote ? ` Note: ${record.reviewNote}` : ""}`,
+    Pending: `Waiting for Finance or an Administrator to confirm it.${pendingEffect}${record.reviewNote ? ` Reopened${by}: ${record.reviewNote}` : ""}`,
+    Confirmed: `Confirmed${by}.${confirmedEffect}${record.reviewNote ? ` Note: ${record.reviewNote}` : ""}`,
     Rejected: `Rejected${by}: ${record.reviewNote || "no reason given"}. The clerk fixes it and saves; it then goes back for confirmation.`,
   };
   const Icon = record.reviewStatus === "Confirmed" ? CircleCheck : record.reviewStatus === "Rejected" ? Ban : Clock;
@@ -543,12 +572,14 @@ function Overview({ data, showRemoved, setShowRemoved, say, reload }: { data: Da
   async function act(record: DeceasedRecord, action: "confirm" | "reject" | "reopen") {
     let note = "";
     if (action === "confirm") {
-      const question = record.memberId
+      const question = isBeneficiary(record)
+        ? `Confirm the record of ${record.deceasedName}, ${beneficiaryOf(record).toLowerCase()}? ${record.memberId ? `${record.memberName} is not marked Deceased; their ${record.programName || "program"} account ends: it takes no more payments and leaves MAM.` : "The member was typed, so no account ends."}`
+        : record.memberId
         ? `Confirm the record of ${record.deceasedName}? The member is marked Deceased (died ${formatDate(record.dateOfDeath)}): their open accounts stop taking payments and leave MAM.`
         : `Confirm the record of ${record.deceasedName}? The name was typed, so no member status changes.`;
       if (!(await confirmDialog(question, { title: "Confirm record" }))) return;
     } else {
-      const answer = await promptDialog(action === "reject" ? `Reject the record of ${record.deceasedName}? Say what the clerk should fix.` : `Reopen the record of ${record.deceasedName}? ${record.memberId ? "The member's status goes back to what it was. " : ""}Say why.`, { placeholder: action === "reject" ? "Death certificate missing, wrong member..." : "Wrong member, wrong date..." });
+      const answer = await promptDialog(action === "reject" ? `Reject the record of ${record.deceasedName}? Say what the clerk should fix.` : `Reopen the record of ${record.deceasedName}? ${isBeneficiary(record) ? (record.accountEnrollmentId ? "The program account ended by it opens again. " : "") : record.memberId ? "The member's status goes back to what it was. " : ""}Say why.`, { placeholder: action === "reject" ? "Death certificate missing, wrong member..." : "Wrong member, wrong date..." });
       if (answer === null) return;
       note = answer;
     }
@@ -579,7 +610,7 @@ function Overview({ data, showRemoved, setShowRemoved, say, reload }: { data: Da
   const query = search.trim().toLowerCase();
   const branches = [...new Set(data.records.map((record) => record.branch))].sort();
   const clerks = [...new Map(data.records.map((record) => [record.employeeId, record.employeeName || record.employeeId])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
-  const shown = data.records.filter((record) => (!query || `${record.deceasedName} ${record.programName} ${record.masName} ${record.remarks} ${record.employeeName}`.toLowerCase().includes(query))
+  const shown = data.records.filter((record) => (!query || `${record.deceasedName} ${record.memberName} ${record.programName} ${record.masName} ${record.remarks} ${record.employeeName}`.toLowerCase().includes(query))
     && (!branch || record.branch === branch) && (!clerk || record.employeeId === clerk)
     && (!kind || (kind === "services") === record.convertedToServices) && (!missingOnly || missingRequirements(record).length > 0)
     && (!from || record.dateOfDeath >= from) && (!to || record.dateOfDeath <= to) && (!review || (record.status === "Active" && record.reviewStatus === review)));
@@ -588,8 +619,8 @@ function Overview({ data, showRemoved, setShowRemoved, say, reload }: { data: Da
   const fullPayments = active.reduce((total, record) => total + (record.fullPaymentAmount ?? 0), 0);
 
   function exportTable(): ExportTable {
-    const header = ["Record ID", "Branch", "MAS", "Deceased member / beneficiary", "Program", "Converted to services", "NOP", "TMD", "Date of death", "Requirements", "Missing requirements", "Claims", "Service", "Amount of full payment", "Full payment paid by", "Full payment reference", "Full payment report day", "Date of release", "Remarks", "Files", "Encoded by", "Encoded on", "Confirmation", "Reviewed by", "Review note", "Status", "Removed reason"];
-    const lines = [header, ...shown.map((record) => [record.id, record.branch, record.masName, record.deceasedName, record.programName, record.convertedToServices ? "Yes" : "No", record.nop ?? "", record.totalMonthlyDeposit ?? "", record.dateOfDeath,
+    const header = ["Record ID", "Branch", "MAS", "Deceased member / beneficiary", "Who died", "Member (program used)", "Relationship", "Program", "Converted to services", "NOP", "TMD", "Date of death", "Requirements", "Missing requirements", "Claims", "Service", "Amount of full payment", "Full payment paid by", "Full payment reference", "Full payment report day", "Date of release", "Remarks", "Files", "Encoded by", "Encoded on", "Confirmation", "Reviewed by", "Review note", "Status", "Removed reason"];
+    const lines = [header, ...shown.map((record) => [record.id, record.branch, record.masName, record.deceasedName, isBeneficiary(record) ? "Beneficiary" : "Member", record.memberName, record.beneficiaryRelationship, record.programName, record.convertedToServices ? "Yes" : "No", record.nop ?? "", record.totalMonthlyDeposit ?? "", record.dateOfDeath,
       listWithOther(record.requirements, record.requirementsOther).join("; "), missingRequirements(record).join("; "), listWithOther(record.claims, record.claimsOther).join("; "), serviceLabel(record), record.fullPaymentAmount ?? "", record.fullPaymentAmount ? record.fullPaymentPaidBy || "Cash" : "", record.fullPaymentReference, record.fullPaymentOn, record.dateOfRelease,
       record.remarks, record.files.length, record.employeeName, record.addedAt.slice(0, 10), DECEASED_REVIEW_LABELS[record.reviewStatus], record.reviewedBy, record.reviewNote, record.status, record.removedReason])];
     return { title: "Deceased Members", fileName: `deceased-members-${data.today}`, meta: [["Records", String(shown.length)], ["Full payments", formatPeso(fullPayments)]], sections: [{ columns: columnsOf(header, { money: ["TMD", "Amount of full payment"], numbers: ["NOP", "Files"], wide: ["Deceased member / beneficiary", "Requirements", "Claims", "Remarks"] }), rows: lines.slice(1) }] };

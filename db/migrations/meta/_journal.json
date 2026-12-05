@@ -505,6 +505,13 @@
       "when": 1796369471942,
       "tag": "0071_vendor_payable_void",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1796439130336,
+      "tag": "0072_deceased_beneficiary",
+      "breakpoints": true
     }
   ]
 }

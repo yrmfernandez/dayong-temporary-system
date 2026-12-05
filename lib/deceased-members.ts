@@ -58,7 +58,9 @@ const toRecord = (row: typeof claims.$inferSelect, attached: DeceasedFile[] = []
   status: row.status === "Removed" ? "Removed" : "Active", removedReason: text(row.removed_reason), removedAt: text(row.removed_at),
   addedAt: text(row.encoded_at), updatedAt: text(row.updated_at),
   reviewStatus: (["Pending", "Confirmed", "Rejected"].includes(row.review_status) ? row.review_status : "Pending") as DeceasedReview,
-  reviewNote: text(row.review_note), reviewedBy: text(row.reviewed_by_name), reviewedAt: text(row.reviewed_at), files: attached,
+  reviewNote: text(row.review_note), reviewedBy: text(row.reviewed_by_name), reviewedAt: text(row.reviewed_at),
+  deceasedIs: row.deceased_is === "Beneficiary" ? "Beneficiary" : "Member", memberName: text(row.member_name), beneficiaryRelationship: text(row.beneficiary_relationship), accountEnrollmentId: text(row.account_enrollment_id),
+  files: attached,
 });
 
 function wholeNumber(value: unknown, label: string) {
@@ -142,8 +144,15 @@ export async function deceasedFields(input: Record<string, unknown>, own: { name
   if (!masName) throw new Error("Choose the MAS.");
   const mas = options.mas[branch].find((item) => item.id === text(input.masEmployeeId)) ?? options.mas[branch].find((item) => same(item.name, masName));
 
+  // A beneficiary's death on the member's program (owner, December 5, 2026): the member is named apart and stays as they are.
+  const beneficiary = text(input.deceasedIs) === "Beneficiary";
   const deceasedName = text(input.deceasedName).replace(/\s+/g, " ").slice(0, 160);
-  if (deceasedName.length < 3) throw new Error("Type the name of the deceased member or beneficiary.");
+  if (deceasedName.length < 3) throw new Error(beneficiary ? "Type the name of the deceased beneficiary." : "Type the name of the deceased member.");
+  const memberName = beneficiary ? text(input.memberName).replace(/\s+/g, " ").slice(0, 160) : "";
+  const relationship = beneficiary ? text(input.beneficiaryRelationship).replace(/\s+/g, " ").slice(0, 60) : "";
+  if (beneficiary && memberName.length < 3) throw new Error("Choose the member whose program was used for the beneficiary.");
+  if (beneficiary && relationship.length < 2) throw new Error("Type who the beneficiary was to the member (son, mother, spouse...).");
+  if (beneficiary && same(memberName, deceasedName)) throw new Error("The beneficiary and the member have the same name. If the member died, choose Who died: The member.");
 
   const program = options.programs.find((item) => item.id === text(input.programId));
   if (!program) throw new Error("Choose the program.");
@@ -172,6 +181,7 @@ export async function deceasedFields(input: Record<string, unknown>, own: { name
   return {
     branch, mas_employee_id: mas?.id ?? null, mas_name: mas?.name ?? masName,
     member_id: text(input.memberId).slice(0, 60) || null, deceased_name: deceasedName,
+    deceased_is: beneficiary ? "Beneficiary" : "Member", member_name: memberName || null, beneficiary_relationship: relationship || null,
     program_id: program.id, program_name: program.name, converted_to_services: converted,
     nop: wholeNumber(input.nop, "Number of payments (NOP)"), total_monthly_deposit: amount(input.totalMonthlyDeposit, "Total monthly deposit (TMD)"),
     date_of_death: dateOfDeath,
@@ -322,8 +332,8 @@ export async function updateDeceased(employeeId: string, id: string, input: Reco
   const row = await ownRecord(id, employeeId);
   if (row.status !== "Active") throw new Error("This record was removed. Restore it first.");
   const fields = await deceasedFields(input, await deceasedBranches(employeeId));
-  if (row.review_status === "Confirmed" && (text(fields.member_id) !== text(row.member_id) || fields.date_of_death !== text(row.date_of_death)))
-    throw new Error("This record is confirmed, so its member and date of death stay. Ask Finance or an Administrator to reopen it to change them.");
+  if (row.review_status === "Confirmed" && (text(fields.member_id) !== text(row.member_id) || fields.date_of_death !== text(row.date_of_death) || fields.deceased_is !== row.deceased_is || text(fields.program_id) !== text(row.program_id)))
+    throw new Error("This record is confirmed, so who died, the member, the program and the date of death stay. Ask Finance or an Administrator to reopen it to change them.");
   await refuseDuplicate(fields, row.claim_id);
   // A full payment keeps the report day it was first recorded on; one added later counts today.
   const before = moneyOf(row);
@@ -402,6 +412,11 @@ async function reviewInTransaction(reviewer: { employeeId: string; name: string 
       if (row.review_status !== "Pending") throw new Error(`This record is already ${row.review_status.toLowerCase()}.`);
       if (row.employee_id === reviewer.employeeId) throw new Error("You encoded this record, so another Administrator or Finance user confirms it.");
       if (row.member_id && !member) throw new Error("The member picked on this record no longer exists (merged or removed). Reject it so the clerk picks the member again.");
+      if (row.deceased_is === "Beneficiary") {
+        const ended = await endBeneficiaryAccount(tx, row, reviewer);
+        await tx.update(claims).set({ ...reviewed, review_status: "Confirmed", review_note: text(note).slice(0, 300) || null, member_status_before: null, member_died_on_before: null, ...ended.fields }).where(eq(claims.claim_id, row.claim_id));
+        return { claimId: row.claim_id, notes: ended.notes };
+      }
       const before = member ? { status: member.status, diedOn: member.diedOn } : { status: null, diedOn: null };
       if (member) {
         await tx.update(members).set({ status: DECEASED_STATUS, died_on: row.date_of_death }).where(eq(members.member_id, member.id));
@@ -416,7 +431,8 @@ async function reviewInTransaction(reviewer: { employeeId: string; name: string 
     } else {
       if (row.review_status !== "Confirmed") throw new Error("Only a confirmed record is reopened.");
       if (text(note).length < 3) throw new Error("Give the reason for reopening it.");
-      if (member) {
+      if (row.deceased_is === "Beneficiary") notes = await putBackBeneficiaryAccount(tx, row, reviewer, text(note));
+      else if (member) {
         const unchanged = text(member.status).toLowerCase() === DECEASED_STATUS.toLowerCase() && text(member.diedOn) === text(row.date_of_death);
         if (unchanged) {
           const back = { status: text(row.member_status_before) || "Active", diedOn: row.member_died_on_before ?? null };
@@ -425,10 +441,54 @@ async function reviewInTransaction(reviewer: { employeeId: string; name: string 
           notes = ` The member status of ${row.deceased_name} is back to ${back.status}.`;
         } else notes = ` The member status of ${row.deceased_name} was changed by hand since, so it was left as it is.`;
       }
-      await tx.update(claims).set({ ...reviewed, review_status: "Pending", review_note: text(note).slice(0, 300), member_status_before: null, member_died_on_before: null }).where(eq(claims.claim_id, row.claim_id));
+      await tx.update(claims).set({ ...reviewed, review_status: "Pending", review_note: text(note).slice(0, 300), member_status_before: null, member_died_on_before: null, account_enrollment_id: null, account_status_before: null, account_deactivated_on_before: null }).where(eq(claims.claim_id, row.claim_id));
     }
     return { claimId: row.claim_id, notes };
   });
+}
+
+type Tx = Parameters<Parameters<typeof inTransaction>[0]>[0];
+type ClaimRow = typeof claims.$inferSelect;
+
+/**
+ * A beneficiary's death on the member's program (owner, December 5, 2026: the member stays Active; the account used
+ * ends). The member's one open account of the record's program is Deactivated today, as Members does (it takes no more
+ * payments and leaves MAM from next month), with a Program account status correction. Refused while it has entries
+ * waiting on a remittance. A typed member, no open account, or more than one open account of the program: nothing is
+ * ended and the note says so.
+ */
+async function endBeneficiaryAccount(tx: Tx, row: ClaimRow, reviewer: { name: string }) {
+  const kept = ` ${row.member_name || "The member"} stays as they are (not marked Deceased).`;
+  const none = { account_enrollment_id: null, account_status_before: null, account_deactivated_on_before: null };
+  if (!row.member_id) return { fields: none, notes: `${kept} The member was typed, not picked, so no account was ended.` };
+  if (!row.program_id) return { fields: none, notes: `${kept} No program on the record, so no account was ended.` };
+  const { DEACTIVATED, isDeactivated, pendingEntries } = await import("@/lib/account-deactivation");
+  const accounts = (await tx.select().from(memberPrograms).where(and(eq(memberPrograms.member_id, row.member_id), eq(memberPrograms.program_id, row.program_id))).for("update"))
+    .filter((account) => !isDeactivated(account.status));
+  if (!accounts.length) return { fields: none, notes: `${kept} The member has no open ${row.program_name || "program"} account, so none was ended.` };
+  if (accounts.length > 1) return { fields: none, notes: `${kept} The member has ${accounts.length} open ${row.program_name || "program"} accounts, so none was ended: deactivate the one used in Members.` };
+  const [account] = accounts;
+  const pending = await pendingEntries(account.enrollment_id, text(account.member_number), account.program_id);
+  if (pending) throw new Error(`The member's ${row.program_name || "program"} account has ${pending} entr${pending === 1 ? "y" : "ies"} still waiting on a remittance. Settle ${pending === 1 ? "it" : "them"} first, then confirm.`);
+  const before = { status: text(account.status) || "Active", deactivatedOn: account.deactivated_on ?? null };
+  await tx.update(memberPrograms).set({ status: DEACTIVATED, deactivated_on: manilaToday() }).where(eq(memberPrograms.enrollment_id, account.enrollment_id));
+  await recordCorrection("Program account status", account.enrollment_id, `Used for the deceased beneficiary ${row.deceased_name} (Deceased Members record ${row.claim_id}, confirmed by ${reviewer.name})`, { status: before.status }, { status: DEACTIVATED });
+  return {
+    fields: { account_enrollment_id: account.enrollment_id, account_status_before: before.status, account_deactivated_on_before: before.deactivatedOn },
+    notes: `${kept} Their ${row.program_name || "program"} account (${account.enrollment_id}) is ended: it takes no more payments and leaves MAM.`,
+  };
+}
+
+/** Reopening a beneficiary's record puts the account it ended back, unless it was changed by hand since. */
+async function putBackBeneficiaryAccount(tx: Tx, row: ClaimRow, reviewer: { name: string }, note: string) {
+  if (!row.account_enrollment_id) return "";
+  const { isDeactivated } = await import("@/lib/account-deactivation");
+  const [account] = await tx.select().from(memberPrograms).where(eq(memberPrograms.enrollment_id, row.account_enrollment_id)).for("update");
+  if (!account || !isDeactivated(account.status)) return ` The ${row.program_name || "program"} account was changed by hand since, so it was left as it is.`;
+  const back = { status: text(row.account_status_before) || "Active", deactivatedOn: row.account_deactivated_on_before ?? null };
+  await tx.update(memberPrograms).set({ status: back.status, deactivated_on: back.deactivatedOn }).where(eq(memberPrograms.enrollment_id, account.enrollment_id));
+  await recordCorrection("Program account status", account.enrollment_id, `Reopened Deceased Members record ${row.claim_id} (${reviewer.name}): ${note}`, { status: account.status }, { status: back.status });
+  return ` The ${row.program_name || "program"} account (${account.enrollment_id}) is open again.`;
 }
 
 /** Attaches one file to the clerk's own active record. */

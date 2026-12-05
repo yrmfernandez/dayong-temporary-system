@@ -822,6 +822,18 @@ export const deceased_claims = pgTable("deceased_claims", {
   reviewed_at: moment("reviewed_at"),
   member_status_before: text(),
   member_died_on_before: day("member_died_on_before"),
+  /**
+   * Member or Beneficiary (owner, December 5, 2026: "there is situations that the member use the program, but for their
+   * beneficiaries"). For a Beneficiary, deceased_name is the beneficiary, member_name and member_id the member who owns
+   * the program, beneficiary_relationship who they were to the member. Confirming leaves the member's status as it is
+   * and ends only the account used (account_enrollment_id, Deactivated), keeping what it had to put back on reopen.
+   */
+  deceased_is: text().notNull().default("Member"),
+  member_name: text(),
+  beneficiary_relationship: text(),
+  account_enrollment_id: text(),
+  account_status_before: text(),
+  account_deactivated_on_before: day("account_deactivated_on_before"),
   /** Active, Removed */
   status: text().notNull().default("Active"),
   removed_reason: text(),
