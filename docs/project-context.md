@@ -34,6 +34,14 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Barrientos TORIL -308 opening balance (2026-12-05)
+
+- **Asked:** "barrientos have -308.00 opening balance, how to fix this". Then: "jo ann correction is correct".
+- **Found (production):** on Dec 5 BAUTISTA, JO-ANN E. corrected ABENOJA's OR 20293 B (COL-20261201112422-U0D6, encoded Dec 1, TORIL) from ₱700 (net ₱616) to ₱350 (net ₱308), "Corrected the amount remitted". The ₱16,024.80 Turned over to Finance dated Dec 1 (DEP-20261203051423-LM0E, confirmed by Finance) was typed from the report before the correction, so Dec 1 TORIL ended at -₱308 and every later day opened with it. Not caused by the Dec 1 cash counts.
+- **Done (production data, no code change):** [fix-barrientos-turnover-20261205.mts](../scripts/fix-barrientos-turnover-20261205.mts) set that record to ₱15,716.80 with a note in its remarks (Finance's confirmation kept; the Audit Log has the old amount). Dec 1 TORIL now ends at ₱0, Dec 2 opens at ₱0, Dec 5 TORIL ends at ₱2,559.50 (all branches ₱4,376.50).
+- **Status:** done. In progress: none. To do (owner): tell Finance the Dec 1 TORIL turnover is now ₱15,716.80; her Nov 24 – Dec 1 weekly report is submitted, so the audit sees the corrected figure.
+- **Note for later:** a correction to an entry whose cash was already turned over to Finance changes that day's ending cash; the turnover record must be corrected too.
+
 ### Deceased Members: a beneficiary who died on the member's program (2026-12-05)
 
 - **Asked:** "in deceased members, there is situations that the member use the program, but for their beneficiaries, that means the program is used but not for them."
