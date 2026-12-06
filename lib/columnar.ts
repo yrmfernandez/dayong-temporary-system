@@ -62,8 +62,7 @@ export async function columnarReport(viewer: { employeeId: string; everyBranch: 
   const byMas = new Map<string, DayEntry[]>();
   for (const entry of shown) { const key = masOf(entry); byMas.set(key, [...(byMas.get(key) ?? []), entry]); }
   const groups: ColumnarGroup[] = [...byMas.entries()].sort(([a], [b]) => (a === "DTO" ? 1 : 0) - (b === "DTO" ? 1 : 0) || a.localeCompare(b)).map(([mas, list]) => {
-    // By OR date, then member alphabetically, then OR no. (owner, December 5, 2026: "sorted by or date, then by name").
-    const rows = list.map(toRow).sort((a, b) => a.date.localeCompare(b.date) || a.memberName.localeCompare(b.memberName) || a.orNumber.localeCompare(b.orNumber, undefined, { numeric: true }));
+    const rows = list.map(toRow).sort((a, b) => a.date.localeCompare(b.date) || a.orNumber.localeCompare(b.orNumber, undefined, { numeric: true }));
     const amount = round(rows.reduce((sum, row) => sum + row.amount, 0)), incentive = round(rows.reduce((sum, row) => sum + row.incentive, 0));
     const fidelity = round(list.reduce((sum, entry) => sum + entry.fidelity, 0));
     return { mas, rows, fidelity, totals: { accounts: rows.length, amount, incentive, net: round(amount - incentive), remit: round(amount - incentive + fidelity) } };

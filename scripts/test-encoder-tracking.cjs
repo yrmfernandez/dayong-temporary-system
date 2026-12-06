@@ -6317,7 +6317,7 @@ test('Columnar: entries by date encoded grouped by MAS with their Fidelity; Entr
     col('C5', { or_number: '105 T', encoded_at: '2026-11-20T02:00:00Z', collection_batch_id: 'CBT-4' }),
     // Remitted another day but encoded in the range: by date encoded, it is in (owner, December 4, 2026).
     col('C6', { or_number: '106 T', date_remitted: '2026-12-20', mas: 'Ben Mas', accountable_name: 'Ben Mas', collection_batch_id: 'CBT-5' }),
-    // Another member: first alphabetically on the same OR date, after a later OR date (owner, December 5, 2026: by OR date, then name).
+    // Another member and an earlier OR date: rows by date, then OR no.
     col('C8', { or_number: '108 T', or_date: '2026-11-30', mas: 'Ben Mas', accountable_name: 'Ben Mas', collection_batch_id: 'CBT-7' }),
     col('C7', { or_number: '107 T', member_id: 'MEM-2', member_number: 'PH-2', mas: 'Ben Mas', accountable_name: 'Ben Mas', collection_batch_id: 'CBT-6' }),
   ]);
@@ -6337,7 +6337,7 @@ test('Columnar: entries by date encoded grouped by MAS with their Fidelity; Entr
     ['BAUTISTA, JO-ANN', 'DELA CRUZ, JUAN JR.', 'JIMENEZ, MELINDA', 'GULTIANO, HAROLD', 'ESTELITA SANOPAO GUANZON', 'PACIOS, CIARA JOI', 'DTO'], 'middle names out, extension kept; three words without a comma as saved');
   assert.deepEqual([monthOfWords('2026-12 to 2027-01'), monthOfWords('2026-01'), monthOfWords('')], ['December 2026 – January 2027', 'January 2026', '']);
   assert.deepEqual([ana.fidelity, ana.totals.amount, ana.totals.incentive, ana.totals.net, ana.totals.remit], [50, 1050, 105, 945, 995], 'Fidelity after the MAS, total remitted = net + Fidelity');
-  assert.deepEqual(mine.groups[1].rows.map((row) => [row.memberName, row.orNumber]), [['SANTOS, ANA', '108 T'], ['ABAD, ZOE JR.', '107 T'], ['SANTOS, ANA', '103 T'], ['SANTOS, ANA', '106 T']], 'by OR date, then member alphabetically (extension kept, no middle name), then OR; remitted later, encoded in the range');
+  assert.deepEqual(mine.groups[1].rows.map((row) => [row.memberName, row.orNumber]), [['SANTOS, ANA', '108 T'], ['SANTOS, ANA', '103 T'], ['SANTOS, ANA', '106 T'], ['ABAD, ZOE JR.', '107 T']], 'by date, then OR no. (extension kept, no middle name); remitted later, encoded in the range');
   assert.deepEqual([mine.totals.accounts, mine.totals.fidelity, mine.totals.remit], [6, 50, 2255]);
   assert.deepEqual((await get('kind=collections&from=2026-12-01&to=2026-12-03&mas=Mas, Ben')).groups.map((group) => group.mas), ['Mas, Ben'], 'one MAS');
   assert.match((await get('kind=collections&from=2026-12-01&to=2026-12-03&branch=Calinan')).message, /one of your branches/);
