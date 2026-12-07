@@ -915,6 +915,8 @@ MAM joins member, enrollment, program, New Sale reference, and real posted Colle
 
 **Payment card (October 30, 2026, everyone).** Clicking a member in MAM opens their **Payment Card**: today's status (with Suspended · waiver needed), paid up to, next month due and its amount, months behind, amount due now, last payment, the suspension and forfeit dates, the account details, and every receipt newest first with what it covers and when it was remitted ([mam-member-card.tsx](../components/mam-member-card.tsx)). Each MAM row carries today's standing (`current` in [mam-report.ts](../lib/mam-report.ts)) for this.
 
+**Member address (owner, December 7, 2026).** Each MAM row carries the member's address from Members (`address`, read by `loadAccountData`). It shows under the program in the member column, on a MAS's phone list, on the Payment Card, in the PDF / CSV (**Address** column) and on the printed MAM under PH# · Program; Search matches it too. Nothing is shown when no address is saved.
+
 Past months calculate state at month end, current month at today. Future columns are marked projections based only on already received receipts. Historical calculations do not inherit today's Forfeited carried from the old system. Invalid histories produce explicit review errors.
 
 For example, a September receipt covering October–December shows money received in September and coverage in the later month columns. It does not appear as a fresh receipt in every covered month. Sync current statuses writes calculated current statuses to Member programs column S; it does not repair invalid payment histories.

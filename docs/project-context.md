@@ -34,6 +34,12 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### MAM shows and prints the member's address (2026-12-07)
+
+- **Asked:** "in MAM, add the address of the member, even in printing".
+- **Done:** `loadAccountData` ([account-data.ts](../lib/account-data.ts)) reads `members.address` with each account, so every MAM row has `address`. The MAM page shows it under the program in the member column (and on a MAS's phone list), the Payment Card lists it with the account details, Search also finds it, the PDF / CSV have an **Address** column after Member Number, and the printed MAM shows it under PH# · Program in the member column (header now *Member / Program / Address*; [mam-print.tsx](../components/mam-print.tsx), `.mam-print-address` in globals.css). A member with no address saved shows nothing (— on the card).
+- **Status:** done; type check, lint, tests and build pass; not tried in a browser; no migration. In progress: none. To do (owner): print one MAS in a browser to check long addresses fit the member column.
+
 ### Barrientos TORIL -308 opening balance (2026-12-05)
 
 - **Asked:** "barrientos have -308.00 opening balance, how to fix this". Then: "jo ann correction is correct".

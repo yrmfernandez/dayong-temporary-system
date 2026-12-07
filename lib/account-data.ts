@@ -42,6 +42,8 @@ export type AccountScope = {
 };
 export type LoadedAccount = Account & {
   memberName: string; programName: string;
+  /** The member's address as saved on Members (MAM shows and prints it). */
+  address: string;
   /** The links on the account: its MAS, and the Collector assigned to it. */
   masEmployeeId?: string; collectorEmployeeId?: string;
   /** Set on a deactivated account (member_programs.deactivated_on): MAM counts it up to that month. */
@@ -86,7 +88,7 @@ export async function loadAccountData(scope: AccountScope = {}, db: Queryable = 
     id: memberPrograms.enrollment_id, memberId: memberPrograms.member_id, memberNumber: memberPrograms.member_number, programId: memberPrograms.program_id,
     doi: memberPrograms.doi, branch: memberPrograms.branch, mas: memberPrograms.mas, storedStatus: memberPrograms.account_status, forfeitHeld: memberPrograms.forfeit_held, fullyPaidOn: memberPrograms.fully_paid_on,
     basePay: programs.base_pay, payBalanceTotal: programs.pay_balance_total, programName: programs.program_name, flexible: programs.flexible, maxMonthlyPayment: programs.max_monthly_payment, flexibleBasePay: programs.flexible_base_pay, registrationFee: programs.registration_fee_required,
-    categoryId: programs.category_id, surname: members.surname, firstName: members.first_name, middleName: members.middle_name, nameExtension: members.name_extension,
+    categoryId: programs.category_id, surname: members.surname, firstName: members.first_name, middleName: members.middle_name, nameExtension: members.name_extension, address: members.address,
     accountActive: memberPrograms.status, deactivatedOn: memberPrograms.deactivated_on, memberStatus: members.status,
     masEmployeeId: memberPrograms.mas_employee_id, collectorEmployeeId: memberPrograms.collector_employee_id,
   }).from(memberPrograms)
@@ -98,7 +100,7 @@ export async function loadAccountData(scope: AccountScope = {}, db: Queryable = 
   const accounts: LoadedAccount[] = accountRows.map((row) => ({
     id: row.id, memberId: row.memberId, memberNumber: text(row.memberNumber), programId: row.programId, doi: row.doi ?? "",
     branch: text(row.branch), mas: text(row.mas), basePay: row.basePay ?? 0, payBalanceTotal: row.payBalanceTotal ?? 0, storedStatus: text(row.storedStatus), forfeitHeld: Boolean(row.forfeitHeld), fullyPaidOn: row.fullyPaidOn ?? "", flexible: row.flexible, maxMonthlyPayment: row.maxMonthlyPayment ?? null, flexibleBasePay: row.flexibleBasePay ?? null, forfeitMonths: forfeitMonthsFor(row.categoryId), registrationFee: Boolean(row.registrationFee),
-    memberName: memberName(row.surname, row.firstName, row.middleName, row.nameExtension) || text(row.memberNumber), programName: row.programName,
+    memberName: memberName(row.surname, row.firstName, row.middleName, row.nameExtension) || text(row.memberNumber), programName: row.programName, address: text(row.address),
     deactivatedOn: text(row.accountActive).toLowerCase() === "deactivated" ? text(row.deactivatedOn) || "0000-00-00" : undefined,
     memberDeceased: text(row.memberStatus).toLowerCase() === "deceased",
     masEmployeeId: text(row.masEmployeeId), collectorEmployeeId: text(row.collectorEmployeeId),

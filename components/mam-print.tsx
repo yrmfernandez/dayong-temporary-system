@@ -82,7 +82,7 @@ export function MamPrint({ report, groups, printedBy }: { report: Report; groups
                   </colgroup>
                   <thead>
                     <tr>
-                      <th>#</th><th>Member / Program</th><th>DOI</th><th>Rate</th><th>Last payment</th>
+                      <th>#</th><th>Member / Program / Address</th><th>DOI</th><th>Rate</th><th>Last payment</th>
                       {months.map((month) => <th key={month} className={month > report.today.slice(0, 7) ? "is-projected" : ""}>{monthLabel(month)}{month > report.today.slice(0, 7) ? " (Projected)" : ""}</th>)}
                     </tr>
                   </thead>
@@ -92,7 +92,7 @@ export function MamPrint({ report, groups, printedBy }: { report: Report; groups
                       return (
                         <tr key={row.id}>
                           <td className="mam-print-no">{index + 1}</td>
-                          <td><strong>{row.memberName}</strong><div>{row.memberNumber} · {row.programName}</div></td>
+                          <td><strong>{row.memberName}</strong><div>{row.memberNumber} · {row.programName}</div>{row.address ? <div className="mam-print-address">{row.address}</div> : null}</td>
                           <td>{row.doi ? showDate(row.doi) : "—"}</td>
                           <td>{peso(monthlyPay(row))}</td>
                           <td>{last ? showDate(last) : "—"}</td>

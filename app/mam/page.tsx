@@ -175,7 +175,7 @@ export default function MamPage() {
   // The status filter reads the range's last month, as the status counters and Sort do (owner, November 16, 2026): it
   // used to match a status in any month, so 60D listed accounts the 60D counter did not count.
   const statusOk = (status?: string) => (!statusFrom && !statusTo) || inStatusRange(status);
-  const searchOk = (r: Row) => `${r.memberName} ${r.memberNumber} ${r.applicationNumber}`.toLowerCase().includes(search.trim().toLowerCase());
+  const searchOk = (r: Row) => `${r.memberName} ${r.memberNumber} ${r.applicationNumber} ${r.address ?? ""}`.toLowerCase().includes(search.trim().toLowerCase());
   const rows = report?.rows.filter((r) => (!program || r.programId === program) && statusOk(r.periods.at(-1)?.state?.status) && searchOk(r)) ?? [];
   if (sortBy) {
     const sorter = SORTS[sortBy].value;
@@ -217,6 +217,7 @@ export default function MamPage() {
         "MAS",
         "Member",
         "Member Number",
+        "Address",
         "Program",
         "Month",
         "Status",
@@ -240,6 +241,7 @@ export default function MamPage() {
           row.mas,
           row.memberName,
           row.memberNumber,
+          row.address ?? "",
           row.programName,
           period.month,
           period.state?.status,
@@ -257,7 +259,7 @@ export default function MamPage() {
         ]);
     // PDF and CSV from the same rows (owner, December 4, 2026; lib/export-table.ts); Print keeps the MAM print layout.
     const [header, ...body] = table as ExportCell[][];
-    return { title: "MAM", fileName: `MAM-${report?.from}-${report?.to}`, landscape: true, meta: [["Period", `${report?.from ?? ""} to ${report?.to ?? ""}`], ["Rows", String(body.length)]], sections: [{ columns: columnsOf(header.map(String), { money: ["Amount Received", "Covered Amount", "TMD", "Balance", "Quota", "Paid Toward Quota", "Quota Remaining"], numbers: ["NOP"], wide: ["Member", "Program"] }), rows: body }] };
+    return { title: "MAM", fileName: `MAM-${report?.from}-${report?.to}`, landscape: true, meta: [["Period", `${report?.from ?? ""} to ${report?.to ?? ""}`], ["Rows", String(body.length)]], sections: [{ columns: columnsOf(header.map(String), { money: ["Amount Received", "Covered Amount", "TMD", "Balance", "Quota", "Paid Toward Quota", "Quota Remaining"], numbers: ["NOP"], wide: ["Member", "Address", "Program"] }), rows: body }] };
   }
 
   return (
@@ -551,6 +553,7 @@ export default function MamPage() {
                     <div className="min-w-0">
                       <p className="truncate font-semibold text-primary">{row.memberName}</p>
                       <p className="truncate text-xs text-muted-foreground">{row.memberNumber} · {row.programName}</p>
+                      {row.address && <p className="text-xs text-muted-foreground">{row.address}</p>}
                     </div>
                     {row.deactivatedOn ? <Badge variant="outline" className="shrink-0 text-[10px]">Dropped</Badge> : now ? <Badge className={`shrink-0 border font-mono text-[10px] ${mamStatusClass(now.status)}`}>{now.status}</Badge> : <Badge variant="outline" className="shrink-0 text-[10px] text-destructive">Needs review</Badge>}
                   </div>
@@ -597,6 +600,7 @@ export default function MamPage() {
                       </button>
                       <p className="text-muted-foreground font-mono text-[11px] print:hidden">{row.memberNumber}</p>
                       <p className="font-medium mt-0.5 text-foreground print:hidden">{row.programName}</p>
+                      {row.address && <p className="mt-0.5 text-[11px] text-muted-foreground print:hidden">{row.address}</p>}
                       <div className="mt-3 space-y-1 text-muted-foreground text-[11px] bg-muted/30 p-2 rounded border print:hidden">
                         <div>
                           APP: <span className="font-mono text-foreground">{row.applicationNumber || "—"}</span>
