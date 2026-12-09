@@ -565,6 +565,40 @@ export async function editCollectionSubmissionMonths(user: SessionUser, id: stri
   return { id: row.submission_id, mas: row.mas, changed, totalAmount, totalIncentive, toRemit: roundMoney(totalAmount - totalIncentive) };
 }
 
+/** The member is not in the batch (added on the form by the clerk): the page only takes it off the form. */
+export class NotInBatchError extends Error { readonly code = "not-in-batch"; }
+
+/**
+ * The clerk removes a member the MAS added to the batch by mistake, from the batch itself (owner, December 9, 2026: "when
+ * they click the trash button it will remove that member in the batch so that when mark remitted the total is
+ * accurate"). Only while it is Submitted, as for the months: Mark remitted records the expected amount from the batch.
+ * The last member is not removed (reject the batch instead). `member`: by member and program, as on the form.
+ * `openedCount`: the members the clerk's copy had. Record Corrections keeps the member and the totals before and after.
+ */
+export async function removeCollectionSubmissionMember(user: SessionUser, id: string, member: { memberId?: unknown; programId?: unknown }, openedCount?: unknown, reason = "") {
+  const [row] = await getDb().select().from(submissions).where(eq(submissions.submission_id, text(id)));
+  if (!row) throw new Error("The MAS submission was not found.");
+  const scope = await reviewBranches(user);
+  if (scope && !scope.includes(row.branch_id)) throw new Error("This MAS submission belongs to a branch you are not assigned to.");
+  if (row.status !== "Submitted") throw new Error(row.status === "Remitted" ? "This batch is already marked remitted: the member is only taken off the form, and the save leaves it out." : row.status === "Saved" ? "This MAS submission was already saved." : "This MAS submission was rejected.");
+  const grew = await submissionGrewProblem(row.submission_id, openedCount);
+  if (grew) throw new Error(grew.replace(" Nothing was saved.", " Nothing was changed."));
+  const entries = entriesOf(row);
+  const gone = entries.find((entry) => entry.memberId === text(member?.memberId) && entry.programId === text(member?.programId));
+  if (!gone) throw new NotInBatchError("This member is not in the MAS's batch.");
+  if (entries.length === 1) throw new Error(`${gone.memberName} is the only member of this batch. Reject the batch instead, with the reason.`);
+  const next = entries.filter((entry) => entry !== gone);
+  const totalAmount = roundMoney(next.reduce((sum, entry) => sum + entry.amount, 0)), totalIncentive = roundMoney(next.reduce((sum, entry) => sum + entry.incentive, 0));
+  const updated = await inTransaction(async () => currentDb().update(submissions).set({ entries: next, entry_count: next.length, total_amount: totalAmount, total_incentive: totalIncentive })
+    .where(and(eq(submissions.submission_id, row.submission_id), eq(submissions.status, "Submitted"), eq(submissions.entry_count, row.entry_count))).returning({ id: submissions.submission_id }));
+  if (!updated.length) throw new Error("This MAS submission was just changed, marked remitted, saved or rejected by someone else. Open it again from Submitted by MAS.");
+  const removed = `${gone.memberName} (${gone.programName}): ${gone.months} month(s) ${gone.monthFrom}–${gone.monthTo}, ${gone.amount}`;
+  await recordCorrection("Collections submission member removed", row.submission_id, text(reason) || "Removed on review: added by mistake",
+    { entryCount: row.entry_count, totalAmount: row.total_amount, totalIncentive: row.total_incentive, removed },
+    { entryCount: next.length, totalAmount, totalIncentive }).catch(() => {});
+  return { id: row.submission_id, mas: row.mas, member: gone.memberName, entryCount: next.length, totalAmount, totalIncentive, toRemit: roundMoney(totalAmount - totalIncentive) };
+}
+
 /**
  * The clerk marks a submitted batch remitted the moment the MAS hands the cash over. `handover`: "" records a new
  * clearing now unless the MAS was already cleared for Collections today (then AlreadyClearedError asks which it is);

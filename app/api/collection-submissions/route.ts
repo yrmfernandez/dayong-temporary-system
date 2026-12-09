@@ -3,7 +3,7 @@ import { canAccessPath } from "@/lib/access-control";
 import { userWithPageAccess } from "@/lib/auth-server";
 import { AlreadyClearedError } from "@/lib/clearing";
 import { withEncoder } from "@/lib/encoder-context";
-import { closeCollectionSubmissionAsSaved, editCollectionSubmissionMonths, listCollectionsForReview, listMyCollectionSubmissions, markCollectionSubmissionRemitted, markRejectionsSeen, myCollectionAccounts, myCollectionDraft, rejectCollectionSubmission, saveCollectionDraft, submitCollections } from "@/lib/collection-submissions";
+import { closeCollectionSubmissionAsSaved, editCollectionSubmissionMonths, listCollectionsForReview, NotInBatchError, removeCollectionSubmissionMember, listMyCollectionSubmissions, markCollectionSubmissionRemitted, markRejectionsSeen, myCollectionAccounts, myCollectionDraft, rejectCollectionSubmission, saveCollectionDraft, submitCollections } from "@/lib/collection-submissions";
 
 const noStore = { "Cache-Control": "private, no-store" };
 const failure = (error: unknown, fallback: string, status = 400) => Response.json({ success: false, message: error instanceof Error ? error.message : fallback }, { status });
@@ -94,6 +94,17 @@ export const PATCH = withEncoder(async (request: Request) => {
       const done = await editCollectionSubmissionMonths(user, String(body.id ?? ""), body.entries, body.entryCount, String(body.reason ?? ""));
       const peso = (value: number) => value.toLocaleString("en-PH", { style: "currency", currency: "PHP" });
       return Response.json({ success: true, ...done, message: `${done.mas}'s batch ${done.id}: months paid saved for ${done.changed.length} member${done.changed.length === 1 ? "" : "s"}. To remit now ${peso(done.toRemit)}; Mark remitted expects this.` });
+    }
+    // A member added by mistake, removed from the batch on review before Mark remitted (owner, December 9, 2026).
+    if (body.action === "remove-member") {
+      try {
+        const done = await removeCollectionSubmissionMember(user, String(body.id ?? ""), { memberId: body.memberId, programId: body.programId }, body.entryCount, String(body.reason ?? ""));
+        const peso = (value: number) => value.toLocaleString("en-PH", { style: "currency", currency: "PHP" });
+        return Response.json({ success: true, ...done, message: `${done.member} removed from ${done.mas}'s batch ${done.id} (${done.entryCount} member${done.entryCount === 1 ? "" : "s"} left). To remit now ${peso(done.toRemit)}; Mark remitted expects this.` });
+      } catch (error) {
+        if (error instanceof NotInBatchError) return Response.json({ success: false, code: error.code, message: error.message }, { status: 404 });
+        throw error;
+      }
     }
     if (body.action === "remit") {
       if (!canAccessPath(user, "/clearing")) return noAccess("Clearing");

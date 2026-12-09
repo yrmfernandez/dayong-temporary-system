@@ -922,7 +922,27 @@ export default function CollectionsPage() {
 
   }
 
-  function removeCollection(id: string) {
+  async function removeCollection(id: string) {
+    /*
+     * Reviewing a MAS batch not yet marked remitted (owner, December 9, 2026): the member comes off the batch itself, so
+     * Mark remitted expects the right total. A member the clerk added on the form only leaves the form.
+     */
+    const entry = collections.find((item) => item.id === id);
+    if (reviewing && !reviewing.clearingId && entry?.memberId && entry.programId) {
+      const found = members.find((member) => member.id === entry.memberId), name = found ? getMemberDisplayName(found) : "this member";
+      if (!(await confirmDialog(`Remove ${name} from ${reviewing.mas}'s batch? Use this when the MAS added them by mistake. Mark remitted then expects the batch without them.`, { title: "Remove from batch" }))) return;
+      try {
+        const response = await fetch("/api/collection-submissions", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "remove-member", id: reviewing.id, memberId: entry.memberId, programId: entry.programId, entryCount: reviewing.entryCount }) });
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+          if (result.code !== "not-in-batch") { setSubmissionError(""); setSaveMessage(result.message || "Unable to remove the member from the batch."); return; }
+        } else {
+          setSubmissionError(""); setSaveMessage(result.message);
+          setReviewing((current) => current ? { ...current, entryCount: result.entryCount } : current);
+          setSubmissionRevision((value) => value + 1);
+        }
+      } catch { setSaveMessage("Not removed: no connection to the server. Try again."); return; }
+    }
     if (collections.length === 1) {
       setCollections([
         createEmptyCollection("collection-1"),

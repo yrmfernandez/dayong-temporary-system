@@ -6980,6 +6980,56 @@ test('the clerk saves the months paid to a MAS batch on review, so Mark remitted
   assert.match((await months(3)).body.message, /already marked remitted/);
 });
 
+test('the clerk removes a member added by mistake from a MAS batch on review, so Mark remitted expects the right total (December 9, 2026)', async () => {
+  const as = (user) => {
+    const h = harness(user);
+    h.rows.Branches = [[], ['BR-1', 'BR-1', '', '', '', '', '', '', '', '', '', '', 'active']];
+    h.rows.Employees = [[], ['DPE-0001', 'Col One', 'BR-1', 'Collector', 'active'], ['DPE-0002', 'Mas Two', 'BR-1', 'MAS', 'active'], ['DPE-0003', 'Clerk Three', 'BR-1', 'Entry Clerk', 'active']];
+    h.rows['Employee Branches'] = [[], ['EBA-1', 'DPE-0001', 'BR-1'], ['EBA-2', 'DPE-0002', 'BR-1'], ['EBA-3', 'DPE-0003', 'BR-1']];
+    h.rows.Programs = [[], ['DP-1', 'CODE', 'Program', 350, 'active', '', '', '', '', '', 'No', 0, 0]];
+    h.rows['Program Incentives'] = [[], ['INC-1', 'DP-1', 'MAS', 1, 12, 'percentage', 0, 50], ['INC-2', 'DP-1', 'Collector', 1, 12, 'percentage', 0, 20]];
+    h.rows['Remittance Methods'] = [[], ['PMT-CASH', 'Cash', true, false, 'active']];
+    return h;
+  };
+  const collector = as({ userId: 'USR-C', employeeId: 'DPE-0001', name: 'Col One', roleNames: ['Collector'], permissions: {} });
+  const clerk = as({ userId: 'USR-K', employeeId: 'DPE-0003', name: 'Clerk Three', roleNames: ['Entry Clerk'], permissions: {} });
+  await seedSaleLinks([['DP-1', 'Program']], ['DPE-0001', 'Col One']);
+  await seed('employees', [{ employee_id: 'DPE-0002', full_name: 'Mas Two' }]);
+  const today = collector.load('lib/remittance-deadline.ts').manilaNow().date;
+  const doi = new Date(Date.parse(`${today}T00:00:00Z`) - 3 * 86400000).toISOString().slice(0, 10);
+  await seed('members', [{ member_id: 'MEM-1', member_number: 'PH-1', surname: 'Santos', first_name: 'Ana' }, { member_id: 'MEM-2', member_number: 'PH-2', surname: 'Reyes', first_name: 'Ben' }]);
+  await seed('member_programs', [
+    { enrollment_id: 'ENR-1', member_id: 'MEM-1', member_number: 'PH-1', program_id: 'DP-1', doi, branch: 'BR-1', mas: 'Mas Two', status: 'Active', collector_employee_id: 'DPE-0001' },
+    { enrollment_id: 'ENR-2', member_id: 'MEM-2', member_number: 'PH-2', program_id: 'DP-1', doi, branch: 'BR-1', mas: 'Mas Two', status: 'Active', collector_employee_id: 'DPE-0001' },
+  ]);
+  const call = async (h, method, body) => {
+    const route = h.load('app/api/collection-submissions/route.ts');
+    const response = await route[method](new Request(`http://localhost/api/collection-submissions${method === 'GET' ? '?view=review' : ''}`, method === 'GET' ? {} : { method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }));
+    return { status: response.status, body: await response.json() };
+  };
+  assert.equal((await call(collector, 'POST', { entries: [{ enrollmentId: 'ENR-1', months: 1, amount: null, waiver: false }, { enrollmentId: 'ENR-2', months: 1, amount: null, waiver: false }], collectedBy: 'Collector' })).status, 201);
+  let [batch] = (await call(clerk, 'GET')).body.submissions;
+  assert.equal(batch.entries.length, 2);
+  const [ana, ben] = batch.entries;
+  const remove = (memberId, entryCount = 2) => call(clerk, 'PATCH', { action: 'remove-member', id: batch.id, entryCount, memberId, programId: 'DP-1' });
+  const stranger = await remove('MEM-9');
+  assert.deepEqual([stranger.status, stranger.body.code], [404, 'not-in-batch'], 'a member added on the form only leaves the form');
+  assert.match((await remove('MEM-2', 1)).body.message, /added 1 more member.*Nothing was changed/);
+  const done = await remove('MEM-2');
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.match(done.body.message, /Reyes, Ben removed from .*1 member left/i);
+  [batch] = (await call(clerk, 'GET')).body.submissions;
+  assert.deepEqual([batch.entries.map((entry) => entry.memberId), batch.totalAmount, batch.totalIncentive], [['MEM-1'], ana.amount, ana.incentive], 'the batch and its totals without the member');
+  assert.equal(done.body.toRemit, ana.amount - ana.incentive);
+  assert.equal((await query("select count(*)::int as n from record_corrections where module = 'Collections submission member removed'"))[0].n, 1);
+  assert.match((await remove('MEM-1', 1)).body.message, /only member of this batch.*Reject/, 'the last member is not removed');
+  // Mark remitted expects the batch without the removed member; afterwards the member is only taken off the form.
+  assert.equal((await call(clerk, 'PATCH', { action: 'remit', id: batch.id })).status, 200);
+  assert.equal((await query('select amount::float8 as amount from clearings'))[0].amount, ana.amount - ana.incentive);
+  assert.match((await remove('MEM-1', 1)).body.message, /already marked remitted/);
+  assert.ok(ben.amount > 0);
+});
+
 test('a Collector batch of assigned members goes through the clerk: marked remitted, saved, the payment stays with its MAS and the Collector accounts for the cash (November 6, 2026)', async () => {
   const as = (user) => {
     const h = harness(user);
