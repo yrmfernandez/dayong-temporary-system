@@ -194,7 +194,9 @@ export async function cashHeldAtStart(employeeId: string, branch: string, start:
     const mine = (value: string) => key(value) === key(count.branch), within = (day: string) => day >= count.date && day <= to;
     const cashIn = entries.filter((row) => mine(row.branch) && within(row.day)).reduce((acc, row) => acc + row.cashNet + row.fidelity + row.penalty, 0)
       + slips.filter((item) => mine(item.branch) && within(item.date) && isCashMethod(item.paidBy || "Cash", cashNames)).reduce((acc, item) => acc + (Number(item.amount) || 0), 0)
-      + (turnover?.encoded ?? []).filter((item) => mine(item.branch) && within(manilaDateOf(item.encodedAt))).reduce((acc, item) => acc + item.cashEffect, 0)
+      // A short or over on a bank or e-wallet batch is not cash (as in the report's own Turnover short/over; owner,
+      // December 10, 2026: CABALLERO, JENNY's MINTAL Dec 10 opened at −34 from DEGAMO's Dec 9 bank transfer short).
+      + (turnover?.encoded ?? []).filter((item) => !item.nonCash && mine(item.branch) && within(manilaDateOf(item.encodedAt))).reduce((acc, item) => acc + item.cashEffect, 0)
       + (turnover?.settled ?? []).filter((item) => mine(item.branch) && within(item.settledOn)).reduce((acc, item) => acc + item.settledCash, 0)
       + deposits.filter((item) => !item.nonCash && mine(item.branch) && within(item.date)).reduce((acc, item) => acc + item.wholeAmountAdded, 0)
       + fullPaid.filter((item) => mine(item.branch) && within(item.date)).reduce((acc, item) => acc + item.amount, 0);

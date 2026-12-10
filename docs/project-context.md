@@ -34,6 +34,16 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### A bank short carried into the next day's cash; how a short paid later is recorded (2026-12-10)
+
+- **Asked:** "how to we handle short? jenny have -34 opening balance because of short, the mas pays the short today".
+- **Found (production, read-only):** the −34 is DEGAMO, NELIA's Dec 9 Collections batch (TOV-20261209071556-1X9E, slip REM-20261209071559-CN89): handover all by Bank Transfer ₱2,508.50 for ₱2,542.50. BAUTISTA, JO-ANN E. approved the slip on Dec 9 as **No cash** ("Wrong computation of incentive"). Jenny's MINTAL Dec 9 report shows it with the non-cash receipts and ends at ₱0, but Dec 10 opened at −₱34: `cashHeldAtStart` added every turnover difference to the carried cash, bank ones too.
+- **Done:** [clerk-report.ts](../lib/clerk-report.ts) `cashHeldAtStart` leaves out differences on bank or e-wallet batches (`nonCash`), as the report's own Turnover short/over does. Jenny's MINTAL Dec 10 now opens at ₱0 (checked on production). The pending cash test checks that the next day opens with the day's cash on hand with a bank over. No migration.
+- **The ₱34 paid today:** nothing is open for it, since the slip was approved as No cash. An Administrator presses **Undo approval** on REM-20261209071559-CN89 with the reason, then the approver approves it again choosing **Yes, MAS paid ₱34**; Jenny's Dec 10 report then has Turnover settled +₱34 (cash). If the MAS pays by GCash or bank, do not do this yet: a settlement is always counted as cash.
+- **Checks:** 400 tests pass. Type check, lint and build pass.
+- **In progress:** none.
+- **To do:** commit and push; owner or an Administrator undoes and re-approves the slip once the MAS pays.
+
 ### Mark remitted: a batch sent on another day is asked, not ticked by itself (2026-12-10)
 
 - **Asked:** "the mas submit collections yesterday, then today. the remitted date will not be the same but in the system it detect as one batch just like in baliok branch. we should handle something like this that if the next submission is part in the previous submission or not".

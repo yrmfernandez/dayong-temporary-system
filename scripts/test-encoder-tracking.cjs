@@ -3909,6 +3909,11 @@ test('money in a handover for entries still to be encoded counts once: pending c
   await seed('turnover_variances', [{ variance_id: 'TOV-B', kind: 'Collections', entry_ids: ['COL-11'], branch: 'AGDAO', mas: 'Ana', accountable_employee_id: 'MAS-3', date_remitted: '2026-12-04', control_total: 1686, system_total: 1466, difference: 220, status: 'Open', note: 'Handover CLR-4: over', encoded_by_employee_id: 'DPE-7', encoded_by_name: 'Clerk', encoded_at: '2026-12-04T03:00:00.000Z' }]);
   const day4 = await h.load('lib/turnover-variance.ts').clerkTurnover('DPE-7', '2026-12-04', '2026-12-04');
   assert.deepEqual([day4.shortOver, day4.nonCashShortOver, day4.encoded[0].nonCash], [0, 220, true]);
+  // Nor carried as cash into the next day (December 10, 2026: CABALLERO, JENNY's MINTAL opened at −34 from a bank short).
+  const report4 = (await h.load('lib/clerk-report.ts').buildClerkReport('daily', '2026-12-04', { employeeId: 'DPE-7', name: 'Clerk', branch: 'AGDAO' }, 'AGDAO')).cash;
+  const opens5 = await h.load('lib/clerk-report.ts').cashHeldAtStart('DPE-7', 'AGDAO', '2026-12-05');
+  assert.equal(report4.turnoverNonCash, 220);
+  assert.equal(opens5.amount, report4.remainingCashOnHand, 'the next day opens with the cash on hand, without the bank over');
   const bankDay = await sys(() => pendingCash.addPendingCash({ masEmployeeId: 'MAS-3', masName: 'Ana', amount: 220, kind: 'Collections', date: '2026-12-04' }, clerk, '2026-12-04'));
   assert.deepEqual([bankDay.absorbed, bankDay.bankOver], [0, 220]);
   assert.equal((await query("select difference::float8 as d from turnover_variances where variance_id = 'TOV-B'"))[0].d, 220, 'the bank over stays');
