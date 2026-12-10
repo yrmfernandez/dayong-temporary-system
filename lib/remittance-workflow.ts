@@ -15,7 +15,7 @@ import { clearedAt, closeClearings, pickedClearings } from "@/lib/clearing";
 import { cashMethodNames, isCashMethod, saleBatchKey } from "@/lib/entry-batches";
 import { incentiveDecisions } from "@/lib/incentive-decision";
 import { formatDate as showDate } from "@/lib/date-format";
-import { decideVariance, followSlipEdit, type SettleCash, linkVarianceToSlip, openVarianceDayOfSlip, openVarianceFor, reopenVariance, varianceLabel, variancesOfSlips } from "@/lib/turnover-variance";
+import { decideVariance, followSlipEdit, type SettleCash, linkVarianceToSlip, recordTurnoverVariance, openVarianceDayOfSlip, openVarianceFor, reopenVariance, varianceLabel, variancesOfSlips } from "@/lib/turnover-variance";
 import { recordCorrection } from "@/lib/record-corrections";
 import { varianceSource } from "@/lib/entry-controls";
 import { differentLabel } from "@/lib/remittance";
@@ -518,7 +518,18 @@ export async function createCashRemittance(input: { collectionIds: string[]; act
   const variance = await openVarianceFor(ids, getDb());
   const entriesNow = Math.round((collections.reduce((sum, collection) => sum + collection.remittanceAmount, 0) + fidelityAmount) * 100) / 100;
   const turnoverOffset = variance ? Math.round((variance.controlTotal - entriesNow) * 100) / 100 : 0;
-  const actual = input.actualIsExpected ? Math.round((expected + turnoverOffset) * 100) / 100 : Math.round(input.actualAmount * 100) / 100;
+  /*
+   * An incentive forfeited here (received after the deadline) was not in the amount the batch was compared with when it
+   * was saved, so the MAS handed over that amount, not the full one (owner, December 10, 2026: BARRERA, MACRINE's TORIL
+   * New Sales of Dec 2 were ₱640 on the slip while ₱440 came by Bank Transfer; MALAZARTE and BANSAGAN alike). The
+   * automatic slip records what came in: the turnover amount when one was recorded, else the entries as saved. The
+   * forfeited incentive the MAS kept is then a short on the slip (its approver asks: MAS paid now, or MAS will pay later,
+   * lib/owed-shorts.ts); a MAS who handed over the full amount had an over at the save, which this settles.
+   */
+  const forfeitedHere = input.actualIsExpected && forfeitedTotal > 0;
+  const actual = !input.actualIsExpected ? Math.round(input.actualAmount * 100) / 100
+    : forfeitedHere ? (variance ? variance.controlTotal : entriesNow)
+    : Math.round((expected + turnoverOffset) * 100) / 100;
   const cashCount = text(input.cashCount);
   const countProblem = cashCountProblem(cashCount, actual);
   if (countProblem) throw new Error(countProblem);
@@ -532,7 +543,9 @@ export async function createCashRemittance(input: { collectionIds: string[]; act
   const fidelityText = fidelityAmount > 0 ? `Fidelity ${fidelityAmount.toLocaleString("en-PH", { style: "currency", currency: "PHP" })} (employee's own money), included in the expected amount` : "";
   const forfeitText = forfeits.length ? `Incentive forfeited on ${forfeits.length} item${forfeits.length === 1 ? "" : "s"} (${forfeitedTotal.toLocaleString("en-PH", { style: "currency", currency: "PHP" })}): cash received after 3:00 PM the day after the OR date, or an Administrator's decision` : "";
   const turnoverText = variance && turnoverOffset ? `${varianceSource(variance.note)} ${varianceLabel(turnoverOffset).toLowerCase()} (${variance.id})${variance.note ? `: ${variance.note}` : ""}` : "";
-  const remarks = [text(input.remarks), turnoverText, penaltyText, fidelityText, forfeitText].filter(Boolean).join(" | ");
+  const forfeitShort = forfeitedHere && !variance && actual < expected ? Math.round((actual - expected) * 100) / 100 : 0;
+  const forfeitShortText = forfeitShort ? `The MAS remitted ${actual.toLocaleString("en-PH", { style: "currency", currency: "PHP" })} with the incentive: the forfeited ${Math.abs(forfeitShort).toLocaleString("en-PH", { style: "currency", currency: "PHP" })} is a short of the MAS` : "";
+  const remarks = [text(input.remarks), turnoverText, penaltyText, fidelityText, forfeitText, forfeitShortText].filter(Boolean).join(" | ");
   const status = approved ? "Approved" : difference === 0 ? "Pending Approval" : "Discrepancy";
   const id = createReadableId("REM");
   const timestamp = actor.encodedAt;
@@ -550,7 +563,15 @@ export async function createCashRemittance(input: { collectionIds: string[]; act
     });
     await tx.insert(schema.remittance_collections).values(collections.map((collection) => ({ remittance_collection_id: createReadableId("RCL") + Math.random().toString(36).slice(2, 5).toUpperCase(), remittance_id: id, collection_id: collection.id, amount: due.get(collection.id) ?? collection.remittanceAmount, linked_at: timestamp, ...identity })));
     for (const collection of collections) await setStatus(tx, collection, approved ? "Remitted" : "Pending Remittance Approval", id, forfeits.includes(collection) ? { remittanceAmount: collection.amount, forfeited: incentiveOf(collection) } : undefined);
-    if (variance) await linkVarianceToSlip(tx, variance, id, input.actualIsExpected ? turnoverOffset : difference);
+    if (variance) await linkVarianceToSlip(tx, variance, id, forfeitedHere ? difference : input.actualIsExpected ? turnoverOffset : difference);
+    // The forfeited incentive kept by the MAS: a short of the clerk who encoded the batch, on the day encoded (its report).
+    if (forfeitShort) {
+      const short = await recordTurnoverVariance({ kind: kind === "New Sales" ? "New Sales" : "Collections", entryIds: ids, branch: owner.branch, mas: owner.accountableName, accountableEmployeeId: owner.accountableEmployeeId, dateRemitted: owner.dateRemitted || input.remittanceDate,
+        controlTotal: actual, systemTotal: expected, note: `Incentive forfeited ${Math.abs(forfeitShort).toLocaleString("en-PH", { style: "currency", currency: "PHP" })} (received after the deadline): the MAS remitted with the incentive` });
+      const encodedIso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(owner.encodedAt) ? `${owner.encodedAt.slice(0, 10)}T${owner.encodedAt.slice(11, 16)}:00+08:00` : "";
+      if (short) await tx.update(schema.turnover_variances).set({ remittance_id: id, ...(owner.encodedByEmployeeId ? { encoded_by_employee_id: owner.encodedByEmployeeId, encoded_by_name: owner.encodedByName } : {}), ...(encodedIso ? { encoded_at: new Date(encodedIso).toISOString() } : {}) })
+        .where(eq(schema.turnover_variances.variance_id, short.id));
+    }
   });
   // The person's clearing for that day is done once their entries are on a slip (lib/clearing.ts); with a clearing picked
   // for the batch, only that one (another handover the same day stays Open). A DTO slip has no

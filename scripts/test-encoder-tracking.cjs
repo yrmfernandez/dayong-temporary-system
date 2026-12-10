@@ -3071,6 +3071,39 @@ test('incentives are kept until 3:00 PM the day after the OR date, then the full
   assert.match((await ahead.json()).error, /cannot be in the future/);
 });
 
+test('an automatic slip with a forfeited incentive records what came in; the incentive the MAS kept is a short (owner, December 10, 2026)', async () => {
+  const setup = () => {
+    const h = harness({ userId: 'USR-7', employeeId: 'DPE-7', name: 'Clerk', roleNames: ['Entry Clerk'], permissions: {} });
+    const collection = Array(39).fill(''); collection[0] = 'COL-5'; collection[1] = 'CBT-5'; collection[6] = 'BR-1'; collection[7] = 'Maria'; collection[8] = 'OR-5'; collection[9] = '2026-09-25'; collection[10] = 350; collection[19] = 'Posted'; collection[22] = 'DPE-7'; collection[23] = 'Clerk'; collection[24] = '2026-09-26T01:00:00.000Z'; collection[26] = 270; collection[28] = 'Outstanding'; collection[30] = 'DPE-2'; collection[31] = 'Maria'; collection[32] = 'MAS';
+    const collectionsHeader = Array(39).fill(''); collectionsHeader[28] = 'Remittance Status';
+    const remittancesHeader = Array(27).fill(''); remittancesHeader[12] = 'Difference';
+    h.rows.Collections = [collectionsHeader, collection]; h.rows.Remittances = [remittancesHeader];
+    h.rows['Remittance Collections'] = [['Remittance Collection ID', 'Remittance ID', 'Collection ID', 'Amount', 'Linked At']];
+    deadlineHeaders(h);
+    return h;
+  };
+  const auto = async (h) => (await h.load('lib/encoder-context.ts').withEncoder(async () => Response.json(await h.load('lib/remittance-workflow.ts').createCashRemittance({ collectionIds: ['COL-5'], actualAmount: 0, actualIsExpected: true, fidelityAmount: 0, remittanceDate: '2026-09-26', remittanceTime: '15:01', remarks: 'Submitted automatically.' })))(request({}))).json();
+
+  // Kept the ₱80 incentive: ₱270 came in for ₱350 due, so the slip is short ₱80, an open short of the clerk's batch day.
+  const kept = setup();
+  await kept.sync();
+  const slip = await auto(kept);
+  assert.deepEqual([slip.expectedAmount, slip.actualAmount, slip.difference, slip.status], [350, 270, -80, 'Discrepancy'], JSON.stringify(slip));
+  assert.match((await slipOf(slip.id)).remarks, /remitted ₱270\.00 with the incentive: the forfeited ₱80\.00 is a short of the MAS/);
+  const [short] = await query("select control_total::float8 as control, system_total::float8 as system, difference::float8 as difference, status, remittance_id, encoded_by_employee_id as by, (encoded_at at time zone 'Asia/Manila')::date::text as day, note from turnover_variances");
+  assert.deepEqual([short.control, short.system, short.difference, short.status, short.remittance_id, short.by, short.day], [270, 350, -80, 'Open', slip.id, 'DPE-7', '2026-09-26']);
+  assert.match(short.note, /^Incentive forfeited ₱80\.00 \(received after the deadline\)/);
+
+  // Handed over the full ₱350 (an over of ₱80 at the save): it matches, and the over is settled.
+  await query('delete from turnover_variances');
+  const full = setup();
+  await full.sync();
+  await seed('turnover_variances', [{ variance_id: 'TOV-F', kind: 'Collections', entry_ids: ['COL-5'], branch: 'BR-1', mas: 'Maria', accountable_employee_id: 'DPE-2', date_remitted: '2026-09-26', control_total: 350, system_total: 270, difference: 80, status: 'Open', encoded_by_employee_id: 'DPE-7', encoded_by_name: 'Clerk', encoded_at: '2026-09-26T01:00:00.000Z' }]);
+  const paid = await auto(full);
+  assert.deepEqual([paid.actualAmount, paid.difference, paid.status], [350, 0, 'Pending Approval'], JSON.stringify(paid));
+  assert.deepEqual(await query("select variance_id, status, settlement from turnover_variances"), [{ variance_id: 'TOV-F', status: 'Resolved', settlement: 'Entries corrected' }]);
+});
+
 test('a late New Sale moves its MAS incentive into the remittance, and a rejected slip gives it back', async () => {
   const h = harness();
   const sale = Array(44).fill(''); sale[0] = 'SAL-5'; sale[1] = '2026-09-25T02:00:00.000Z'; sale[2] = 'BR-1'; sale[3] = 'Maria'; sale[26] = 350; sale[30] = '2026-09-25'; sale[35] = 'Outstanding'; sale[37] = 'DPE-2'; sale[40] = 150; sale[41] = 200;
