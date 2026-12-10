@@ -32,6 +32,7 @@ import { MamPrint } from "@/components/mam-print";
 import { MamMemberCard } from "@/components/mam-member-card";
 import { mamStatusClass } from "@/components/mam-status";
 import { MasCollectionList } from "@/components/mas-collection-list";
+import { MasMobileMam } from "@/components/mas-mobile-mam";
 import { formatMonth } from "@/lib/date-format";
 import { monthlyPay } from "@/lib/program-payment-limit.mjs";
 import { manilaToday } from "@/lib/manila-date";
@@ -64,8 +65,8 @@ export default function MamPage() {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
-  const [from, setFrom] = useState(() => manilaToday().slice(0, 7));
-  const [to, setTo] = useState(() => manilaToday().slice(0, 7));
+  const [fromMonth, setFrom] = useState(() => manilaToday().slice(0, 7));
+  const [toMonth, setTo] = useState(() => manilaToday().slice(0, 7));
   const [branch, setBranch] = useState("");
   const [mas, setMas] = useState("");
   const [program, setProgram] = useState("");
@@ -88,8 +89,12 @@ export default function MamPage() {
   }, []);
   const pending = useRef<AbortController | null>(null);
 
-  /** `live`: a live update; the open member detail stays open and shows the reloaded row. */
-  async function load(sync = false, live = false) {
+  /**
+   * `live`: a live update; the open member detail stays open and shows the reloaded row. `range`: load these months now
+   * (the MAS phone view's Month), before the From / To state has updated.
+   */
+  async function load(sync = false, live = false, range?: { from: string; to: string }) {
+    const { from, to } = range ?? { from: fromMonth, to: toMonth };
     pending.current?.abort();
     const controller = new AbortController();
     pending.current = controller;
@@ -266,6 +271,15 @@ export default function MamPage() {
     <>
     {report && <MamPrint report={report} groups={[...groups.values()]} printedBy={printedBy} />}
     <section className="mam-report mx-auto max-w-[1600px] space-y-6 text-foreground print:hidden">
+      {/* A MAS on a phone: one month, To collect / Collected tabs (owner, December 10, 2026); the wide MAM below is for larger screens. */}
+      {masView && <div className="md:hidden">
+        <MasMobileMam rows={report?.rows ?? []} today={report?.today ?? manilaToday()} month={report?.to ?? toMonth} busy={busy}
+          onMonth={(month) => { setFrom(month); setTo(month); void load(false, false, { from: month, to: month }); }} onOpen={setSelected} />
+      </div>}
+      {masView && error && <div className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/15 p-4 text-sm text-destructive md:hidden">
+        <AlertTriangle className="h-4 w-4 shrink-0" /><span>{error}</span>
+      </div>}
+      <div className={masView ? "hidden space-y-6 md:block" : "space-y-6"}>
       {/* Header Bar */}
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-violet-90 pb-5">
         <div>
@@ -299,11 +313,11 @@ export default function MamPage() {
         <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="space-y-1">
             <label className="text-xs font-semibold text-muted-foreground">From Month</label>
-            <Input type="month" value={from} onChange={(e) => setFrom(e.target.value)} />
+            <Input type="month" value={fromMonth} onChange={(e) => setFrom(e.target.value)} />
           </div>
           <div className="space-y-1">
             <label className="text-xs font-semibold text-muted-foreground">To Month</label>
-            <Input type="month" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
+            <Input type="month" value={toMonth} min={fromMonth} onChange={(e) => setTo(e.target.value)} />
           </div>
           {!masView && <>
           <div className="space-y-1">
@@ -544,30 +558,7 @@ export default function MamPage() {
             </Badge>
           </div>
 
-          {masView && <ul className="divide-y md:hidden">
-            {group.map((row) => {
-              const now = row.current;
-              return <li key={row.id}>
-                <button type="button" onClick={() => setSelected(row)} className="w-full space-y-2 p-4 text-left hover:bg-muted/30">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="truncate font-semibold text-primary">{row.memberName}</p>
-                      <p className="truncate text-xs text-muted-foreground">{row.memberNumber} · {row.programName}</p>
-                      {row.address && <p className="text-xs text-muted-foreground">{row.address}</p>}
-                    </div>
-                    {row.deactivatedOn ? <Badge variant="outline" className="shrink-0 text-[10px]">Dropped</Badge> : now ? <Badge className={`shrink-0 border font-mono text-[10px] ${mamStatusClass(now.status)}`}>{now.status}</Badge> : <Badge variant="outline" className="shrink-0 text-[10px] text-destructive">Needs review</Badge>}
-                  </div>
-                  {now && <dl className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-xs">
-                    <dt className="text-muted-foreground">Amount due</dt><dd className="text-right font-semibold">{now.balance === null ? "—" : formatPeso(now.balance)}</dd>
-                    <dt className="text-muted-foreground">Paid up to</dt><dd className="text-right">{now.lastCoveredMonth ? formatMonth(now.lastCoveredMonth) : "New Sale only"}</dd>
-                    <dt className="text-muted-foreground">Months behind</dt><dd className="text-right">{now.unpaidMonths || "None"}</dd>
-                    <dt className="text-muted-foreground">Last payment</dt><dd className="text-right">{now.latestOrDate ? showDate(now.latestOrDate) : "None yet"}</dd>
-                  </dl>}
-                </button>
-              </li>;
-            })}
-          </ul>}
-          <div className={`mam-scroll overflow-x-auto ${masView ? "hidden md:block" : ""}`} tabIndex={0} role="region" aria-label={`Monthly monitoring for ${group[0].mas}`}>
+          <div className="mam-scroll overflow-x-auto" tabIndex={0} role="region" aria-label={`Monthly monitoring for ${group[0].mas}`}>
             <table className="w-max min-w-full border-collapse text-xs">
               <thead>
                 <tr className="border-b bg-muted/20 text-left">
@@ -709,6 +700,8 @@ export default function MamPage() {
           {!branch && !choices?.ownMembersOnly ? "Choose a branch to load MAM. Then narrow it by MAS / employee or member." : "No account entries match your applied filters."}
         </div>
       )}
+
+      </div>
 
       {/* Account Details Slide-over Drawer */}
       {selected && (

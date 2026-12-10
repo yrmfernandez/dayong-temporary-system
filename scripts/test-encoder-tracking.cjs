@@ -2000,6 +2000,41 @@ test('MAS collection list: who owes this month, how much, the closest to forfeit
   assert.equal(monthsLabel('2026-10', '2026-10'), 'Oct 2026');
 });
 
+test('MAS phone MAM: collected this month, still to collect, and a past month by its fixed quota (December 10, 2026)', () => {
+  const h = harness();
+  const acct = (id, doi, name) => ({ id, memberId: `M-${id}`, memberNumber: `PH-${id}`, programId: 'P1', doi, branch: 'B', mas: 'MAS', basePay: 350, storedStatus: '', rowNumber: 2, memberName: name, programName: 'Program' });
+  const pay = (id, enrollmentId, orDate, monthFrom, monthTo, nopFrom, nopTo) => ({ id, enrollmentId, orDate, orNumber: id, monthFrom, monthTo, nopFrom, nopTo, amount: 350 * (nopTo - nopFrom + 1), dateRemitted: orDate, mas: 'MAS' });
+  const accounts = [
+    acct('A', '2026-06-15', 'Paid This Month'),     // paid September and October on Oct 10: done
+    acct('B', '2026-06-15', 'Behind Two'),          // paid through August: owes September and October
+    acct('C', '2026-06-15', 'Paid One Of Two'),     // paid through July, paid August this month: collected and still owes
+    acct('D', '2026-06-15', 'Advance'),             // paid through December before this month: nothing due
+  ];
+  const payments = [
+    pay('A1', 'A', '2026-08-10', '2026-07', '2026-08', 2, 3), pay('A2', 'A', '2026-10-10', '2026-09', '2026-10', 4, 5),
+    pay('B1', 'B', '2026-08-10', '2026-07', '2026-08', 2, 3),
+    pay('C1', 'C', '2026-07-10', '2026-07', '2026-07', 2, 2), pay('C2', 'C', '2026-10-05', '2026-08', '2026-08', 3, 3),
+    pay('D1', 'D', '2026-07-01', '2026-07', '2026-12', 2, 7),
+  ];
+  const today = '2026-10-20';
+  const { masMonthList } = h.load('lib/mas-month.ts');
+  const report = h.load('lib/mam-report.ts').buildMamReport({ accounts, payments, sales: [] }, '2026-09', '2026-10', today);
+  const now = masMonthList(report.rows, '2026-10', today);
+  const byId = Object.fromEntries(now.items.map((item) => [item.row.id, item]));
+  assert.deepEqual(['A', 'B', 'C', 'D'].map((id) => [byId[id].kind, byId[id].collected, byId[id].toCollect]),
+    [['paid', 700, 0], ['owing', 0, 700], ['owing', 350, 700], ['none', 0, 0]]);
+  assert.deepEqual(now.owing.map((item) => [item.row.id, item.forfeitsOn]), [['C', byId.C.forfeitsOn], ['B', byId.B.forfeitsOn]], 'the nearest forfeit first, as the collection list');
+  assert.ok(byId.C.forfeitsOn < byId.B.forfeitsOn);
+  assert.deepEqual(now.collected.map((item) => item.row.id), ['A', 'C'], 'latest OR first; C is collected and still owes');
+  assert.deepEqual([now.done, now.due, now.toCollect, now.collectedTotal], [1, 3, 1400, 1050]);
+  assert.equal(byId.C.lastOr, 'C2');
+  // September: its fixed quota is what was due at the end of August, less what September's receipts paid toward it.
+  const sep = masMonthList(report.rows, '2026-09', today);
+  const quotaLeft = (row) => { const period = row.periods.find((item) => item.month === '2026-09'); return period.quota - period.quotaCollected; };
+  assert.deepEqual(sep.items.map((item) => [item.row.id, item.toCollect]), report.rows.map((row) => [row.id, quotaLeft(row)]), 'the same quota remaining as the wide MAM');
+  assert.deepEqual(sep.items.map((item) => [item.row.id, item.kind, item.collected]), [['A', 'owing', 0], ['B', 'owing', 0], ['C', 'owing', 0], ['D', 'none', 0]], 'nobody paid in September; the advance owed nothing');
+});
+
 test('a workspace narrows the session to its role; the MAS workspace is a MAS with only their own members (October 30, 2026)', async () => {
   const h = harness();
   const { sessionForWorkspace } = h.load('lib/workspace-session.ts');

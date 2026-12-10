@@ -34,6 +34,13 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### MAS phone MAM: filter by branch, month, status and program; collected or to collect this month (2026-12-10)
+
+- **Asked:** "make a mock-up mam in mobile view for mas … filter by branch, date, status and program … tell if the member is already collected this month, which members needs to be collected this month"; then "apply this mock-up" (mockup `C:\Users\ferna\Downloads\mas-mobile-mam-mockup.html`).
+- **Done:** `lib/mas-month.ts` `masMonthList(rows, month, today)`: per member, what was collected in the month (receipts by OR date) and what is still to collect. This month that is `collectionList`; another month uses the fixed quota less what paid toward it (`quota − quotaCollected`, the same as the wide MAM). Kinds are urgent / owing / paid / none / review, with the owing list (nearest forfeit first), the collected list (latest OR first), and done / due / totals. `components/mas-mobile-mam.tsx` is the phone screen: a header with search and Filter, a bottom panel (Branch from the loaded rows, Month, Program, Status pills), filter chips, tiles, progress, the To collect / Collected / All tabs and member cards. Tapping a card opens the payment card. `app/mam/page.tsx` shows it below md for a MAS (`masView`) and hides the wide page there. `load` takes a `range`, so picking a month loads it right away (the From / To state was renamed `fromMonth` / `toMonth`). The old MAS phone cards inside each MAS group were removed, since nothing showed them any more. The desktop MAM and other roles are unchanged.
+- **Checks:** test added ("MAS phone MAM", in `scripts/test-encoder-tracking.cjs`). 399 tests pass. Type check, lint and build pass. Not tried in a browser. No migration.
+- **To do:** owner checks it on a phone as a MAS.
+
 ### MAM shows and prints the member's address (2026-12-07)
 
 - **Asked:** "in MAM, add the address of the member, even in printing".
