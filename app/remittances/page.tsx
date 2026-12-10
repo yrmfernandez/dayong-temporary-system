@@ -166,7 +166,7 @@ export default function RemittancesPage() {
     // changed hands now; that cash goes in the Entry Clerk's report of today.
     const turnovers = decision === "approve" ? pending.filter((item) => ids.includes(item.id) && item.turnover) : [];
     if (turnovers.length && ids.length > 1) { await alertDialog(`${turnovers.map((item) => item.id).join(", ")} ${turnovers.length === 1 ? "has" : "have"} a turnover sheet short or over. Approve ${turnovers.length === 1 ? "it" : "them"} one at a time to say how each was settled.`); return; }
-    let settleCash = false;
+    let settleCash: boolean | "later" = false;
     const turnover = turnovers[0]?.turnover;
     if (turnover) {
       const amount = formatPeso(Math.abs(turnover.difference));
@@ -174,7 +174,11 @@ export default function RemittancesPage() {
       settleCash = await confirmDialog(turnover.difference < 0
         ? `The turnover sheet was short by ${amount} (${about}). Did the MAS hand over the ${amount} now? Yes puts it in the Entry Clerk's report of today as Turnover settled; No cash means none came in (explain why next).`
         : `The turnover sheet was over by ${amount} (${about}). Was the ${amount} returned to the MAS now? Yes takes it out in the Entry Clerk's report of today as Turnover settled; No cash means none went out (explain why next).`,
-        { title: "How was the turnover difference settled?", confirmLabel: turnover.difference < 0 ? `Yes, MAS paid ${amount}` : `Yes, returned ${amount}`, cancelLabel: "No cash", requireChoice: true });
+        { title: "How was the turnover difference settled?", confirmLabel: turnover.difference < 0 ? `Yes, MAS paid ${amount}` : `Yes, returned ${amount}`, cancelLabel: turnover.difference < 0 ? "Not now" : "No cash", requireChoice: true });
+      // A short not paid now (owner, December 10, 2026; lib/owed-shorts.ts): owed by the MAS, collected later at Mark
+      // remitted or with MAS paid now on the clerk's report, without undoing this approval.
+      if (!settleCash && turnover.difference < 0 && await confirmDialog(`Will the MAS pay the ${amount} later? MAS will pay later keeps it owed by the MAS: the Entry Clerk collects it at the next Mark remitted (it is added to what is expected) or with MAS paid now on their report, and it goes in that day's report. No cash means it is not owed (explain why next).`,
+        { title: "Is the short still owed?", confirmLabel: "MAS will pay later", cancelLabel: "No cash", requireChoice: true })) settleCash = "later";
     }
     const reason = decision === "reject" ? await promptDialog(`Why ${ids.length === 1 ? "is this remittance" : `are these ${ids.length} remittances`} being rejected? The entries go back to the Entry Clerk with this reason.`, { required: true }) : discrepancy ? await promptDialog("Explain how the discrepancy was resolved (required):", { required: true }) : "";
     if ((decision === "reject" || discrepancy) && !reason?.trim()) return;

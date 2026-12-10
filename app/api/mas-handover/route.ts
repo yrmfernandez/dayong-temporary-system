@@ -40,7 +40,7 @@ export const POST = withEncoder(async (request: Request) => {
     const done = await markHandover(user, body);
     const what = done.kinds.join(" and ");
     const short = done.estimate ? ` ${done.estimate < 0 ? "Short" : "Over"} by ${Math.abs(done.estimate).toLocaleString("en-PH", { style: "currency", currency: "PHP" })} for now: recorded when the last batch is saved.` : "";
-    return Response.json({ success: true, ...done, message: `${done.mas}'s ${what} marked remitted at ${done.remittedAt.slice(11)} (${done.batches} batch${done.batches === 1 ? "" : "es"}, one handover). This time decides the incentive; the details can be typed later.${short}` });
+    return Response.json({ success: true, ...done, message: `${done.mas}'s ${what} marked remitted at ${done.remittedAt.slice(11)} (${done.batches} batch${done.batches === 1 ? "" : "es"}, one handover). This time decides the incentive; the details can be typed later.${short}${done.owedPaid ? ` The short of ${done.owedPaid.toLocaleString("en-PH", { style: "currency", currency: "PHP" })} the MAS owed is recorded as paid with it.` : ""}` });
   } catch (error) { return failure(error, "Unable to mark it remitted."); }
 });
 

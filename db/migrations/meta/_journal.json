@@ -512,6 +512,13 @@
       "when": 1796439130336,
       "tag": "0072_deceased_beneficiary",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1796886985294,
+      "tag": "0073_owed_shorts",
+      "breakpoints": true
     }
   ]
 }

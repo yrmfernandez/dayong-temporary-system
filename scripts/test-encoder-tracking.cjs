@@ -8254,6 +8254,92 @@ test('Mark remitted from December 1: one handover with method lines and count, t
   } finally { delete globalThis.dayongHandoverStart; }
 });
 
+test('a short the MAS pays later: approved as owed, collected at Mark remitted or with MAS paid now, in the report of the clerk who received it (owner, December 10, 2026)', async () => {
+  const as = (user) => {
+    const h = harness(user);
+    h.rows.Branches = [[], ['BR-1', 'BR-1', '', '', '', '', '', '', '', '', '', '', 'active']];
+    h.rows.Employees = [[], ['DPE-0001', 'Col One', 'BR-1', 'Collector', 'active'], ['DPE-0002', 'Mas Two', 'BR-1', 'MAS', 'active'], ['DPE-0003', 'Clerk Three', 'BR-1', 'Entry Clerk', 'active']];
+    h.rows['Employee Branches'] = [[], ['EBA-1', 'DPE-0001', 'BR-1'], ['EBA-2', 'DPE-0002', 'BR-1'], ['EBA-3', 'DPE-0003', 'BR-1']];
+    h.rows.Programs = [[], ['DP-1', 'CODE', 'Program', 350, 'active', '', '', '', '', '', 'No', 0, 0]];
+    h.rows['Program Incentives'] = [[], ['INC-1', 'DP-1', 'MAS', 1, 12, 'percentage', 0, 50], ['INC-2', 'DP-1', 'Collector', 1, 12, 'percentage', 0, 20]];
+    h.rows['Remittance Methods'] = [[], ['PMT-CASH', 'Cash', true, false, 'active'], ['PMT-GCASH', 'GCash', false, true, 'active']];
+    return h;
+  };
+  const collector = as({ userId: 'USR-C', employeeId: 'DPE-0001', name: 'Col One', roleNames: ['Collector'], permissions: {} });
+  const clerkUser = { userId: 'USR-K', employeeId: 'DPE-0003', name: 'Clerk Three', roleNames: ['Entry Clerk'], permissions: {} };
+  const clerk = as(clerkUser);
+  await seedSaleLinks([['DP-1', 'Program']], ['DPE-0001', 'Col One']);
+  await seed('employees', [{ employee_id: 'DPE-0002', full_name: 'Mas Two' }, { employee_id: 'DPE-0003', full_name: 'Clerk Three' }], { skipExisting: true });
+  const today = collector.load('lib/remittance-deadline.ts').manilaNow().date;
+  const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+  const doi = new Date(Date.parse(`${today}T00:00:00Z`) - 3 * 86400000).toISOString().slice(0, 10);
+  await seed('members', [{ member_id: 'MEM-1', member_number: 'PH-1', surname: 'Santos', first_name: 'Ana' }]);
+  await seed('member_programs', [{ enrollment_id: 'ENR-1', member_id: 'MEM-1', member_number: 'PH-1', program_id: 'DP-1', doi, branch: 'BR-1', mas: 'Mas Two', status: 'Active', collector_employee_id: 'DPE-0001' }]);
+  const asClerk = async (work) => (await clerk.load('lib/encoder-context.ts').withEncoder(async () => Response.json((await work()) ?? null))(request({}))).json();
+  const call = async (h, file, method, url, body) => {
+    const route = h.load(file);
+    const response = await route[method](new Request(`http://localhost${url}`, method === 'GET' ? {} : { method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }));
+    return { status: response.status, body: await response.json() };
+  };
+  // Yesterday's shorts, encoded by another clerk; the approver keeps the first owed (MAS will pay later).
+  const short = (id, difference, remittanceId) => ({ variance_id: id, kind: 'Collections', entry_ids: [`COL-${id}`], branch: 'BR-1', mas: 'Col One', accountable_employee_id: 'DPE-0001', date_remitted: yesterday, control_total: 1000 + difference, system_total: 1000, difference, status: 'Open', remittance_id: remittanceId, encoded_by_employee_id: 'DPE-0009', encoded_by_name: 'Other Clerk', encoded_at: `${yesterday}T03:00:00.000Z` });
+  await seed('turnover_variances', [short('TOV-A', -34, 'REM-A'), short('TOV-B', -50, 'REM-B'), short('TOV-C', 20, 'REM-C')]);
+  const variance = clerk.load('lib/turnover-variance.ts');
+  const db = clerk.load('lib/db.ts');
+  await asClerk(() => db.inTransaction((tx) => variance.decideVariance(tx, 'REM-A', 'approve', 'MAS pays tomorrow', 'later')));
+  await asClerk(() => db.inTransaction((tx) => variance.decideVariance(tx, 'REM-B', 'approve', 'MAS pays tomorrow', 'later')));
+  await asClerk(() => db.inTransaction((tx) => variance.decideVariance(tx, 'REM-C', 'approve', 'an over is not owed', 'later')));
+  assert.deepEqual(await query("select variance_id, status, settlement, settled_cash::float8 as cash, settled_on::text as settled_on from turnover_variances order by variance_id"), [
+    { variance_id: 'TOV-A', status: 'Resolved', settlement: 'Owed by MAS', cash: 0, settled_on: null },
+    { variance_id: 'TOV-B', status: 'Resolved', settlement: 'Owed by MAS', cash: 0, settled_on: null },
+    { variance_id: 'TOV-C', status: 'Resolved', settlement: 'No cash', cash: 0, settled_on: today },
+  ]);
+  const owed = clerk.load('lib/owed-shorts.ts');
+  assert.deepEqual((await owed.owedShorts({ branch: 'br-1', masEmployeeId: 'DPE-0001' })).map((item) => [item.id, item.amount]), [['TOV-A', 34], ['TOV-B', 50]]);
+
+  const handover = 'app/api/mas-handover/route.ts', submissions = 'app/api/collection-submissions/route.ts';
+  assert.equal((await call(collector, submissions, 'POST', '/api/collection-submissions', { entries: [{ enrollmentId: 'ENR-1', months: 1, amount: null, waiver: false }], collectedBy: 'Collector' })).status, 201);
+  const [batch] = (await call(clerk, submissions, 'GET', '/api/collection-submissions?view=review')).body.submissions;
+  try {
+    globalThis.dayongHandoverStart = '2000-01-01';
+    // Mark remitted lists the owed shorts; one ticked is in what is expected: ₱280 + ₱34 = ₱314, so no note is asked.
+    const options = (await call(clerk, handover, 'GET', '/api/mas-handover?employeeId=DPE-0001&branchId=BR-1')).body;
+    assert.deepEqual(options.owed.map((item) => [item.id, item.amount]), [['TOV-A', 34], ['TOV-B', 50]]);
+    const lines = [{ method: 'Cash', counts: { 100: '3', 10: '1', 1: '4' } }];
+    assert.match((await call(clerk, handover, 'POST', '/api/mas-handover', { employeeId: 'DPE-0001', branchId: 'BR-1', batchIds: [batch.id], owedIds: ['TOV-X'], lines })).body.message, /no longer owed/);
+    const marked = await call(clerk, handover, 'POST', '/api/mas-handover', { employeeId: 'DPE-0001', branchId: 'BR-1', batchIds: [batch.id], owedIds: ['TOV-A'], lines });
+    assert.equal(marked.status, 200, JSON.stringify(marked.body));
+    assert.match(marked.body.message, /short of ₱34\.00 the MAS owed is recorded as paid/);
+    const [clearing] = await query('select clearing_id from clearings');
+    const [paidA] = await query("select settlement, settled_cash::float8 as cash, settled_on::text as settled_on, settled_by_employee_id as by, settled_method, settled_clearing_id from turnover_variances where variance_id = 'TOV-A'");
+    assert.deepEqual(paidA, { settlement: 'Paid by MAS', cash: 34, settled_on: today, by: 'DPE-0003', settled_method: null, settled_clearing_id: clearing.clearing_id });
+    // Saved: the ₱34 is in what the handover received, so it is not an over.
+    const [entry] = batch.entries;
+    const saved = await call(clerk, 'app/api/collections/route.ts', 'POST', '/api/collections', {
+      branch: 'BR-1', mas: 'Col One', accountableEmployeeId: 'DPE-0001', clearingId: clearing.clearing_id, submissionId: batch.id, dateRemitted: today, collectedBy: 'Collector', memberMas: 'Mas Two',
+      collections: [{ memberNumber: 'PH-1', programId: 'DP-1', monthFrom: entry.monthFrom, monthTo: entry.monthTo, amountCollected: entry.amount, nopFrom: entry.nopFrom, nopTo: entry.nopTo, orNumber: '12345 B', orDate: entry.orDate }],
+    });
+    assert.equal(saved.status, 201, JSON.stringify(saved.body));
+    assert.equal((await query("select count(*)::int as n from turnover_variances"))[0].n, 3, 'no handover short or over');
+  } finally { delete globalThis.dayongHandoverStart; }
+
+  // MAS paid now on the report: GCash needs its reference no.; with the bank receipts, plus its own non-cash record.
+  await assert.rejects(() => asClerk(() => owed.payOwedShort(clerkUser, { varianceId: 'TOV-B', method: 'GCash', reference: '' })), /reference/i);
+  const paidB = await asClerk(() => owed.payOwedShort(clerkUser, { varianceId: 'TOV-B', method: 'GCash', reference: '5551234' }));
+  assert.equal(paidB.amount, 50, JSON.stringify(paidB));
+  assert.deepEqual(await query("select amount::float8 as amount, non_cash, transfer_type from bank_deposits where remarks like '%TOV-B%'"), [{ amount: 50, non_cash: true, transfer_type: 'GCash' }]);
+  await assert.rejects(() => asClerk(() => owed.payOwedShort(clerkUser, { varianceId: 'TOV-B' })), /already paid/);
+  assert.deepEqual(await owed.owedShorts({ branch: 'BR-1' }), [], 'nothing owed any more');
+
+  // In the report of the clerk who received it, today: ₱34 cash (Turnover settled), ₱50 GCash with the bank receipts.
+  const turnover = await variance.clerkTurnover('DPE-0003', today, today);
+  assert.deepEqual([turnover.settledCash, turnover.settledNonCash], [34, 50]);
+  assert.deepEqual([(await variance.clerkTurnover('DPE-0009', today, today)).settledCash, (await variance.clerkTurnover('DPE-0009', yesterday, yesterday)).shortOver], [0, -64], 'the clerk who encoded them keeps the shorts and the over of their day, not the cash paid later');
+  // An approval undone after the short was paid later leaves it paid.
+  await asClerk(() => db.inTransaction((tx) => variance.reopenVariance(tx, 'REM-B')));
+  assert.equal((await query("select settlement from turnover_variances where variance_id = 'TOV-B'"))[0].settlement, 'Paid by MAS');
+});
+
 test('Mark remitted on either page lists both kinds; a batch marked later as part of the earlier handover keeps its time, and the short waits for the last batch (owner, November 28, 2026)', async () => {
   const as = (user) => {
     const h = harness(user);

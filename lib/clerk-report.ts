@@ -13,6 +13,7 @@ import { expensePhotoIds } from "@/lib/receipt-photos";
 import { manilaDateOf } from "@/lib/remittance-deadline";
 import { getEntriesForRange, type DayEntry } from "@/lib/todays-entries";
 import { formatDate as showDate } from "@/lib/date-format";
+import { owedShorts } from "@/lib/owed-shorts";
 import { clerkTurnover } from "@/lib/turnover-variance";
 import { isFinanceTurnover } from "@/lib/cash-turnover";
 import { CARRY_START, confirmedCountsOn, dayBefore, entryCashByDay, type CashCount } from "@/lib/cash-position";
@@ -312,7 +313,8 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
   // cash and not bank. In the non-cash receipts, shown on its own line.
   const salaryDeduction = netOf(nonCashEntries.filter((entry) => isSalaryDeduction(entry.paymentMethod)));
   // A short or over on a bank or e-wallet batch is money in the bank (owner, December 3, 2026), with the bank receipts.
-  const turnoverNonCash = round(turnover.nonCashShortOver ?? 0);
+  // So is a short the MAS paid later by GCash or bank (lib/owed-shorts.ts).
+  const turnoverNonCash = round((turnover.nonCashShortOver ?? 0) + (turnover.settledNonCash ?? 0));
   const nonCashNet = round(nonCashEntriesNet + fidelityNonCash + penaltyNonCash + handoverNonCash + turnoverNonCash + pendingBank.net + deceasedFullPaymentNonCash);
   const fidelity = round(partTotal("fidelity", true) + fidelityLater);
   // Penalties paid in cash are cash the clerk receives with the batch, so they count in.
@@ -403,7 +405,9 @@ export async function buildClerkReport(kind: AuditPeriod, date: string, clerk: {
     /** Each turnover difference behind the two cash lines, and the ones still open (they stop the audit approval). */
     turnover: {
       encoded: turnover.encoded.map((item) => ({ id: item.id, kind: item.kind, mas: item.mas, branch: item.branch, dateRemitted: item.dateRemitted, controlTotal: item.controlTotal, systemTotal: item.systemTotal, difference: item.cashEffect, note: item.note, status: item.status, settlement: item.settlement, resolution: item.resolution, remittanceId: item.remittanceId })),
-      settled: turnover.settled.map((item) => ({ id: item.id, mas: item.mas, settledOn: item.settledOn, amount: item.settledCash, settlement: item.settlement, resolution: item.resolution })),
+      settled: [...turnover.settled, ...turnover.settledNonCash ? turnover.settledNonCashItems : []].map((item) => ({ id: item.id, mas: item.mas, settledOn: item.settledOn, amount: item.settledCash, settlement: item.settledMethod ? `${item.settlement} (${item.settledMethod}${item.settledReference ? ` ref ${item.settledReference}` : ""})` : item.settlement, resolution: item.resolution })),
+      // Shorts the MAS of this branch still owe (lib/owed-shorts.ts), to collect with MAS paid now or at Mark remitted.
+      owed: await owedShorts({ branch, encodedBy: clerk.employeeId }),
       openCount: turnover.open.length,
     },
     masSummary: { title: span?.monthLabel ? `REPORT FOR ${MONTHS[Number(span.monthLabel.slice(5, 7)) - 1].toUpperCase()} ${span.monthLabel.slice(0, 4)}` : `REPORT FOR ${MONTHS[parts(start).month - 1].toUpperCase()} ${parts(start).year}`, rows: masRows, total: { sales: sum(sales), collections: sum(collections),

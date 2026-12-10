@@ -36,8 +36,10 @@ export type TurnoverVariance = {
   id: string; kind: string; entryIds: string[]; branch: string; mas: string; dateRemitted: string;
   controlTotal: number; systemTotal: number; difference: number; note: string; status: string; remittanceId: string;
   resolution: string; resolvedByName: string; resolvedAt: string; encodedByName: string; encodedByEmployeeId: string; encodedAt: string;
-  /** Paid by MAS, Returned to MAS, No cash, Entries corrected or Remittance corrected; blank while open. */
+  /** Paid by MAS, Returned to MAS, No cash, Owed by MAS, Entries corrected or Remittance corrected; blank while open. */
   settlement: string; settledCash: number; settledOn: string;
+  /** A short paid later (lib/owed-shorts.ts): who received it (blank: the clerk who encoded it), and how (blank = cash). */
+  settledByEmployeeId: string; settledMethod: string; settledReference: string; settledClearingId: string; accountableEmployeeId: string;
   /** What it does to the cash received: the difference, or nothing when the entries were corrected to match. */
   cashEffect: number;
 };
@@ -51,6 +53,7 @@ const toVariance = (row: typeof schema.turnover_variances.$inferSelect): Turnove
   remittanceId: text(row.remittance_id), resolution: text(row.resolution), resolvedByName: text(row.resolved_by_name), resolvedAt: text(row.resolved_at),
   encodedByName: text(row.encoded_by_name), encodedByEmployeeId: text(row.encoded_by_employee_id), encodedAt: text(row.encoded_at),
   settlement: text(row.settlement), settledCash: Number(row.settled_cash ?? 0), settledOn: text(row.settled_on),
+  settledByEmployeeId: text(row.settled_by_employee_id), settledMethod: text(row.settled_method), settledReference: text(row.settled_reference), settledClearingId: text(row.settled_clearing_id), accountableEmployeeId: text(row.accountable_employee_id),
   cashEffect: NO_CASH_SETTLEMENTS.includes(text(row.settlement)) ? 0 : Number(row.difference),
 });
 
@@ -112,11 +115,19 @@ export async function linkVarianceToSlip(tx: Queryable, variance: TurnoverVarian
 }
 
 /**
+ * How an approver settles a slip's short or over: true, the cash changed hands now; "later", a short the MAS still owes
+ * and pays later (owner, December 10, 2026; lib/owed-shorts.ts); false, no cash (explained).
+ */
+export type SettleCash = boolean | "later";
+export const OWED_BY_MAS = "Owed by MAS";
+
+/**
  * The slip's decision. Approved settles the variance with the approver's explanation and how it was settled: `cash`
  * means the difference changed hands now (the MAS paid the short, or the overage was returned to them), which goes in
- * the clerk's report of today; otherwise no cash moved (explained). Rejected leaves it open for the next slip.
+ * the clerk's report of today; "later" keeps a short as Owed by MAS until it is paid (lib/owed-shorts.ts); otherwise no
+ * cash moved (explained). Rejected leaves it open for the next slip.
  */
-export async function decideVariance(tx: Queryable, remittanceId: string, decision: "approve" | "reject", reason: string, cash = false) {
+export async function decideVariance(tx: Queryable, remittanceId: string, decision: "approve" | "reject", reason: string, cash: SettleCash = false) {
   const t = schema.turnover_variances;
   if (decision === "reject") {
     await tx.update(t).set({ remittance_id: null }).where(and(eq(t.remittance_id, remittanceId), eq(t.status, "Open")));
@@ -126,9 +137,12 @@ export async function decideVariance(tx: Queryable, remittanceId: string, decisi
   if (!open) return;
   const actor = getEncoder();
   const difference = Number(open.difference);
+  // Only a short can be owed; an over owed back to the MAS is returned or explained as before.
+  const owed = cash === "later" && difference < 0;
+  const paid = cash === true;
   await tx.update(t).set({
     status: "Resolved", resolution: text(reason).slice(0, 500) || "Approved.", resolved_by_name: actor.name, resolved_at: actor.encodedAt,
-    settlement: cash ? (difference < 0 ? "Paid by MAS" : "Returned to MAS") : "No cash", settled_cash: cash ? -difference : 0, settled_on: manilaNow().date,
+    settlement: owed ? OWED_BY_MAS : paid ? (difference < 0 ? "Paid by MAS" : "Returned to MAS") : "No cash", settled_cash: paid ? -difference : 0, settled_on: owed ? null : manilaNow().date,
   }).where(eq(t.variance_id, open.variance_id));
 }
 
@@ -139,7 +153,9 @@ export async function decideVariance(tx: Queryable, remittanceId: string, decisi
 export async function reopenVariance(tx: Queryable, remittanceId: string) {
   const t = schema.turnover_variances;
   await tx.update(t).set({ status: "Open", resolution: null, resolved_by_name: null, resolved_at: null, settlement: null, settled_cash: null, settled_on: null })
-    .where(and(eq(t.remittance_id, remittanceId), eq(t.status, "Resolved"), sql`coalesce(${t.settlement}, '') not in ('Entries corrected', 'Remittance corrected', 'Pending cash recorded')`));
+    .where(and(eq(t.remittance_id, remittanceId), eq(t.status, "Resolved"), sql`coalesce(${t.settlement}, '') not in ('Entries corrected', 'Remittance corrected', 'Pending cash recorded')`,
+      // An owed short already paid later stays paid: its cash is in the report of the clerk who received it.
+      sql`${t.settled_by_employee_id} is null`));
 }
 
 const manilaDayOf = (value: string) => value ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date(value)) : "";
@@ -165,19 +181,25 @@ export async function nonCashVarianceIds(db: Queryable, ids: string[]) {
  */
 export async function clerkTurnover(employeeId: string, from: string, to: string, branch = "") {
   const t = schema.turnover_variances;
-  const rows = await getDb().select().from(t).where(and(eq(t.encoded_by_employee_id, employeeId),
-    sql`(((${t.encoded_at} at time zone 'Asia/Manila')::date between ${from}::date and ${to}::date) or (${t.settled_on} between ${from}::date and ${to}::date and coalesce(${t.settled_cash}, 0) <> 0))`))
+  // Settled cash is in the report of the clerk who received it: a short paid later (settled_by_employee_id), else the
+  // clerk who encoded the batch.
+  const rows = await getDb().select().from(t).where(sql`((${t.encoded_by_employee_id} = ${employeeId} and (${t.encoded_at} at time zone 'Asia/Manila')::date between ${from}::date and ${to}::date)
+    or (coalesce(${t.settled_by_employee_id}, ${t.encoded_by_employee_id}) = ${employeeId} and ${t.settled_on} between ${from}::date and ${to}::date and coalesce(${t.settled_cash}, 0) <> 0))`)
     .orderBy(t.row_seq);
   const sameBranch = (value: string) => !branch || text(value).toLowerCase() === branch.trim().toLowerCase();
   const all = rows.map(toVariance).filter((item) => sameBranch(item.branch));
-  const encoded = all.filter((item) => { const day = manilaDayOf(item.encodedAt); return day >= from && day <= to; });
-  const settled = all.filter((item) => item.settledCash && item.settledOn >= from && item.settledOn <= to);
+  const encoded = all.filter((item) => { const day = manilaDayOf(item.encodedAt); return item.encodedByEmployeeId === employeeId && day >= from && day <= to; });
+  const settledAll = all.filter((item) => item.settledCash && item.settledOn >= from && item.settledOn <= to && (item.settledByEmployeeId || item.encodedByEmployeeId) === employeeId);
+  // A short paid later by GCash or bank (settled_method) is with the bank receipts, not cash.
+  const settled = settledAll.filter((item) => !item.settledMethod);
+  const settledNonCash = settledAll.filter((item) => item.settledMethod);
   const nonCash = await nonCashVarianceIds(getDb(), encoded.map((item) => item.id));
   return {
     encoded: encoded.map((item) => ({ ...item, nonCash: nonCash.has(item.id) })), settled,
     shortOver: encoded.filter((item) => !nonCash.has(item.id)).reduce((total, item) => total + toCents(item.cashEffect), 0) / 100,
     nonCashShortOver: encoded.filter((item) => nonCash.has(item.id)).reduce((total, item) => total + toCents(item.cashEffect), 0) / 100,
     settledCash: settled.reduce((total, item) => total + toCents(item.settledCash), 0) / 100,
+    settledNonCash: settledNonCash.reduce((total, item) => total + toCents(item.settledCash), 0) / 100, settledNonCashItems: settledNonCash,
     open: encoded.filter((item) => item.status === "Open"),
   };
 }

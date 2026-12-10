@@ -15,7 +15,7 @@ import { clearedAt, closeClearings, pickedClearings } from "@/lib/clearing";
 import { cashMethodNames, isCashMethod, saleBatchKey } from "@/lib/entry-batches";
 import { incentiveDecisions } from "@/lib/incentive-decision";
 import { formatDate as showDate } from "@/lib/date-format";
-import { decideVariance, followSlipEdit, linkVarianceToSlip, openVarianceDayOfSlip, openVarianceFor, reopenVariance, varianceLabel, variancesOfSlips } from "@/lib/turnover-variance";
+import { decideVariance, followSlipEdit, type SettleCash, linkVarianceToSlip, openVarianceDayOfSlip, openVarianceFor, reopenVariance, varianceLabel, variancesOfSlips } from "@/lib/turnover-variance";
 import { recordCorrection } from "@/lib/record-corrections";
 import { varianceSource } from "@/lib/entry-controls";
 import { differentLabel } from "@/lib/remittance";
@@ -559,8 +559,8 @@ export async function createCashRemittance(input: { collectionIds: string[]; act
   return { id, type: kind, status, expectedAmount: expected, actualAmount: actual, difference, fidelityAmount: Math.round(fidelityAmount*100)/100, forfeitedCount: forfeits.length, forfeitedAmount: forfeitedTotal };
 }
 
-/** `settleCash`: a turnover short or over on the slip was settled in cash now (lib/turnover-variance.ts decideVariance). */
-export async function decideCashRemittance(remittanceId: string, decision: "approve" | "reject", reason = "", allowOwnDecision = false, settleCash = false, salaryOnly = false) {
+/** `settleCash`: a turnover short or over on the slip was settled in cash now, or ("later") a short the MAS pays later (lib/turnover-variance.ts decideVariance). */
+export async function decideCashRemittance(remittanceId: string, decision: "approve" | "reject", reason = "", allowOwnDecision = false, settleCash: SettleCash = false, salaryOnly = false) {
   const ledger = await loadLedger();
   // Finance decides only slips paid all by salary deduction (owner, December 4, 2026; lib/salary-deduction.ts).
   const asked = ledger.remittances.find((item) => item.id === remittanceId);
@@ -592,7 +592,7 @@ function checkDecision(ledger: Awaited<ReturnType<typeof loadLedger>>, remittanc
 }
 
 /** Writes the decision on a slip checked by checkDecision, in the caller's transaction. */
-async function applyDecision(tx: Queryable, remittance: CashRemittance, items: CashCollection[], decision: "approve" | "reject", reason: string, settleCash: boolean, noIncentive: Map<string, string>) {
+async function applyDecision(tx: Queryable, remittance: CashRemittance, items: CashCollection[], decision: "approve" | "reject", reason: string, settleCash: SettleCash, noIncentive: Map<string, string>) {
   const actor = getEncoder();
   const timestamp = actor.encodedAt;
   const status = decision === "approve" ? "Approved" as const : "Rejected" as const;

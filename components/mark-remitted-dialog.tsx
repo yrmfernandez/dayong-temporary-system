@@ -17,7 +17,8 @@ export type HandoverTarget = { employeeId: string; branchId: string; mas: string
 
 type Batch = { kind: "New Sales" | "Collections"; id: string; count: number; collected: number; incentive: number; toRemit: number; late: boolean; deadline: string; submittedAt: string; submittedDay: string };
 type Earlier = { id: string; at: string; covers: string; received: number; text: string; closed: boolean; counted: boolean };
-type Options = { mas: string; branch: string; batches: Batch[]; earlier: Earlier[]; methods: HandoverMethod[] };
+type Owed = { id: string; kind: string; dateRemitted: string; amount: number };
+type Options = { mas: string; branch: string; batches: Batch[]; earlier: Earlier[]; owed?: Owed[]; methods: HandoverMethod[] };
 type Line = { method: string; amount: string; reference: string };
 
 const peso = (value: number) => value.toLocaleString("en-PH", { style: "currency", currency: "PHP" });
@@ -44,6 +45,8 @@ function MarkRemittedWindow({ target, onClose, onDone }: { target: HandoverTarge
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   // Batches sent on another day the clerk has answered for (part of this handover or not).
   const [answered, setAnswered] = useState<Set<string>>(new Set());
+  // Shorts the MAS owes (lib/owed-shorts.ts), ticked: collected with this handover.
+  const [owedTicked, setOwedTicked] = useState<Set<string>>(new Set());
   const [lines, setLines] = useState<Line[]>([]);
   const [counts, setCounts] = useState<CashCounts>({});
   const [note, setNote] = useState("");
@@ -58,13 +61,15 @@ function MarkRemittedWindow({ target, onClose, onDone }: { target: HandoverTarge
         if (!response.ok || !result.success) { setError(result.message || "Unable to load the batches."); return; }
         setOptions(result);
         setTicked(new Set(handoverDaySplit(result.batches as Batch[], target.batchId).sameDay.map((batch) => batch.id)));
+        setOwedTicked(new Set(((result.owed ?? []) as Owed[]).map((item) => item.id)));
       })
       .catch(() => { if (live) setError("No connection. Close the window and try again."); });
     return () => { live = false; };
   }, [target]);
 
   const methods = options?.methods ?? [];
-  const expected = useMemo(() => (options?.batches ?? []).filter((batch) => ticked.has(batch.id)).reduce((cents, batch) => cents + toCents(batch.toRemit), 0) / 100, [options, ticked]);
+  const expected = useMemo(() => ((options?.batches ?? []).filter((batch) => ticked.has(batch.id)).reduce((cents, batch) => cents + toCents(batch.toRemit), 0)
+    + (options?.owed ?? []).filter((item) => owedTicked.has(item.id)).reduce((cents, item) => cents + toCents(item.amount), 0)) / 100, [options, ticked, owedTicked]);
   const received = linesReceived(lines, counts, methods);
   const difference = (toCents(received) - toCents(expected)) / 100;
   const open = (options?.earlier ?? []).filter((item) => !item.closed);
@@ -85,7 +90,7 @@ function MarkRemittedWindow({ target, onClose, onDone }: { target: HandoverTarge
     setBusy(true); setError("");
     try {
       const response = await fetch("/api/mas-handover", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-        employeeId: target.employeeId, branchId: target.branchId, batchIds: [...ticked], note, handover, lines: linesToSend(lines, counts, methods),
+        employeeId: target.employeeId, branchId: target.branchId, batchIds: [...ticked], owedIds: [...owedTicked], note, handover, lines: linesToSend(lines, counts, methods),
       }) });
       const result = await response.json();
       if (!response.ok || !result.success) { setError(result.message || "Unable to mark it remitted."); return; }
@@ -144,6 +149,21 @@ function MarkRemittedWindow({ target, onClose, onDone }: { target: HandoverTarge
                         <label className="flex items-center gap-2"><input type="radio" name={`day-${batch.id}`} checked={answered.has(batch.id) && !ticked.has(batch.id)} onChange={() => answer(batch.id, false)} /><span>Separate: not handed over now</span></label>
                       </div>
                     </div>
+                  ))}
+                </div>
+              )}
+              {(options.owed ?? []).length > 0 && (
+                <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                  <p className="text-sm font-semibold">Short owed by {options.mas || target.mas}: collect it now</p>
+                  <p className="text-xs">Approved as MAS will pay later. Ticked, it is added to what is expected and recorded as paid with this handover. Untick it if the MAS is not paying it now: it stays owed.</p>
+                  {(options.owed ?? []).map((item) => (
+                    <label key={item.id} className="flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-card p-2 text-sm text-card-foreground dark:border-amber-900">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <input type="checkbox" className="size-4" checked={owedTicked.has(item.id)} onChange={(event) => setOwedTicked((current) => { const next = new Set(current); if (event.target.checked) next.add(item.id); else next.delete(item.id); return next; })} />
+                        <span>Short on {item.kind} remitted {formatDate(item.dateRemitted)} <span className="text-xs text-muted-foreground">{item.id}</span></span>
+                      </span>
+                      <strong className="shrink-0 tabular-nums">{peso(item.amount)}</strong>
+                    </label>
                   ))}
                 </div>
               )}

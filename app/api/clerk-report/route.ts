@@ -2,6 +2,7 @@ import { refuseOnDayOff } from "@/lib/day-off";
 import { canAccessPath } from "@/lib/access-control";
 import { canManageUsers, getSessionUser } from "@/lib/auth-server";
 import { buildClerkReport } from "@/lib/clerk-report";
+import { payOwedShort } from "@/lib/owed-shorts";
 import { asAuditPeriod, auditedEmployees, clerkAuditView, clerkItemDay, periodSpan, reportLockProblem, type AuditPeriod } from "@/lib/daily-audit";
 import { getEmployees } from "@/lib/employees";
 import { manilaNow } from "@/lib/remittance-deadline";
@@ -122,6 +123,8 @@ async function lockedBy(body: Record<string, unknown>, employeeId: string) {
   if (action === "add-pending") days.push([text(body.date), "daily"]);
   if (["edit-pending", "void-pending"].includes(action)) days.push([await clerkItemDay("pending", id), "daily"]);
   if (action === "close-pending") days.push([manilaNow().date, "daily"]);
+  // A short paid later is in today's report (lib/owed-shorts.ts).
+  if (action === "pay-owed-short") days.push([manilaNow().date, "daily"]);
   if (action === "link-pending") days.push([await clerkItemDay("pending", id), "daily"]);
   if (action === "save-notes" || action === "save-cash-beg") {
     const kind = asAuditPeriod(body.kind);
@@ -159,6 +162,11 @@ export const POST = withEncoder(async (request: Request) => {
     const locked = await lockedBy(body, user.employeeId);
     if (locked) throw new Error(locked);
     switch (body.action) {
+      // MAS paid now (owner, December 10, 2026; lib/owed-shorts.ts): a short the MAS owes, paid in cash, GCash or bank.
+      case "pay-owed-short": {
+        const paid = await payOwedShort(user, body);
+        return Response.json({ success: true, message: paid.message });
+      }
       // The cash the clerk holds for the branch, counted at the start of a day, for Finance to confirm (owner, November 24, 2026).
       case "add-cash-count": {
         if (!clerk.branch) throw new Error("Choose the branch of the report first.");

@@ -265,6 +265,7 @@ export function ClerkReport({ kind, review = false, employeeId: fixedEmployee, d
                 ]}
                 total={Math.round((report.cash.turnoverShortOver + report.cash.turnoverSettled) * 100) / 100} />
             )}
+            {report.turnover.owed.length > 0 && <OwedShorts owed={report.turnover.owed} canPay={editable && kind === "daily" && report.from === manilaToday() && data?.branch !== "all"} saving={saving} act={act} />}
             {/* A wrong amount is fixed on the remittance itself (owner, December 1, 2026; lib/remittance-workflow.ts editRemittance). */}
             {editable && report.turnover.openCount > 0 && <p className="text-xs text-muted-foreground print:hidden">A short or over that is a typing mistake: open <a href="/remittances" className="text-primary underline">Remittances</a>, find the batch&apos;s remittance under Pending Approval and press <strong>Edit remittance</strong> to correct the cash received. A wrong entry: Request reject on the batch in My Entries.</p>}
 
@@ -1107,4 +1108,49 @@ function FormTitle({ title, note }: { title: string; note: string }) {
 /** A label above its input; `wide` spans both columns. */
 function Field({ label, wide, children }: { label: string; wide?: boolean; children: React.ReactNode }) {
   return <label className={`block space-y-1 ${wide ? "sm:col-span-2" : ""}`}><span className="block text-xs font-medium text-muted-foreground">{label}</span>{children}</label>;
+}
+
+/**
+ * Shorts the MAS of the branch still owe (owner, December 10, 2026; lib/owed-shorts.ts): approved as MAS will pay later.
+ * Collected at the next Mark remitted (ticked there), or here with MAS paid now on today's daily report: by cash (in the
+ * cash on hand as Turnover settled) or by GCash or bank with its reference no. (with the bank receipts).
+ */
+function OwedShorts({ owed, canPay, saving, act }: { owed: Report["turnover"]["owed"]; canPay: boolean; saving: boolean; act: (body: Record<string, unknown>) => Promise<boolean | undefined> }) {
+  const [paying, setPaying] = useState("");
+  const [method, setMethod] = useState("");
+  const [reference, setReference] = useState("");
+  const total = Math.round(owed.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
+  const pay = async (id: string, label: string) => {
+    if (method && !reference.trim()) return;
+    if (!await confirmDialog(`Record ${label} as paid by ${method || "cash"}${method ? ` ref ${reference.trim()}` : ""}? ${method ? "It goes with your bank or e-wallet receipts today, not cash." : "It goes in your cash on hand today as Turnover settled."}`, { title: "MAS paid now", confirmLabel: "Record paid" })) return;
+    if (await act({ action: "pay-owed-short", varianceId: id, method, reference: reference.trim() })) { setPaying(""); setMethod(""); setReference(""); }
+  };
+  return (
+    <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+      <p className="font-semibold">Shorts owed by MAS ({owed.length}) · {money(total)}</p>
+      <p className="text-xs">Approved as MAS will pay later. Collect it at the MAS&apos;s next Mark remitted (it is ticked there and added to what is expected){canPay ? ", or press MAS paid now when they pay it on its own" : "; MAS paid now is on today's daily report of the branch"}.</p>
+      {owed.map((item) => {
+        const label = `${item.mas}'s short of ${money(item.amount)} (${item.kind}, remitted ${showDate(item.dateRemitted)})`;
+        return (
+          <div key={item.id} className="space-y-2 rounded-lg border border-amber-200 bg-card p-2 text-card-foreground dark:border-amber-900">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span><strong>{item.mas}</strong> · {item.kind} remitted {showDate(item.dateRemitted)} · encoded by {item.encodedByName} · <span className="text-muted-foreground">{item.id}</span></span>
+              <span className="flex items-center gap-2"><strong className="tabular-nums">{money(item.amount)}</strong>
+                {canPay && paying !== item.id && <Button type="button" size="sm" variant="outline" className="print:hidden" onClick={() => { setPaying(item.id); setMethod(""); setReference(""); }}>MAS paid now</Button>}</span>
+            </div>
+            {canPay && paying === item.id && (
+              <div className="flex flex-wrap items-end gap-2 print:hidden">
+                <label className="text-xs">Paid by<select className="mt-1 block h-9 rounded-md border bg-background px-2 text-sm" value={method} onChange={(event) => setMethod(event.target.value)}>
+                  <option value="">Cash</option>{FIDELITY_NON_CASH.map((name) => <option key={name} value={name}>{name} (not cash)</option>)}
+                </select></label>
+                {method && <label className="text-xs">{method} reference no. *<Input className="mt-1 h-9" maxLength={100} value={reference} onChange={(event) => setReference(event.target.value)} /></label>}
+                <Button type="button" size="sm" disabled={saving || (Boolean(method) && !reference.trim())} onClick={() => void pay(item.id, label)}>Record paid</Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => setPaying("")}>Cancel</Button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
 }

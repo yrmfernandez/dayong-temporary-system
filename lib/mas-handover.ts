@@ -13,6 +13,7 @@ import { cleanHandoverLines, handoverBatchMethod, handoverCountOn, handoverRecei
 import { toCents } from "@/lib/money";
 import { calculateSaleIncentive, tiersForBranch } from "@/lib/remittance";
 import { manilaNow } from "@/lib/remittance-deadline";
+import { markOwedShortsPaid, owedForHandover, owedPaidWithHandover, owedShorts } from "@/lib/owed-shorts";
 import { getPaymentMethods } from "@/lib/remittance-methods";
 import { listForReview, reviewBranches } from "@/lib/sale-submissions";
 import { recordTurnoverVariance } from "@/lib/turnover-variance";
@@ -91,7 +92,9 @@ export async function handoverOptions(user: SessionUser, employeeId: string, bra
     return { id: row.clearing_id, at: manilaStamp(row.cleared_at), covers: text(row.covers) || "Both", received: handoverReceived(lines), text: handoverText(lines), closed: Boolean(row.handover_closed_at), counted: lines.length > 0 };
   });
   const active: HandoverMethod[] = methods.filter((item) => item.status === "active").map((item) => ({ name: item.name, isCash: item.isCash, requiresReference: item.requiresReference }));
-  return { mas, branch: branch.name, branchId: branch.id, batches, earlier, methods: active, countOn: handoverCountOn(now.date) };
+  // Shorts this MAS still owes in the branch (lib/owed-shorts.ts): collected with this handover when ticked.
+  const owed = (await owedShorts({ branch: branch.name, masEmployeeId: text(employeeId) })).map((item) => ({ id: item.id, kind: item.kind, dateRemitted: item.dateRemitted, amount: item.amount }));
+  return { mas, branch: branch.name, branchId: branch.id, batches, earlier, owed, methods: active, countOn: handoverCountOn(now.date) };
 }
 
 /**
@@ -99,7 +102,7 @@ export async function handoverOptions(user: SessionUser, employeeId: string, bra
  * new clearing (its time decides the incentive); a clearing ID adds them to that earlier handover of today, which keeps
  * its time, its lines added to (Part of the earlier handover).
  */
-export async function markHandover(user: SessionUser, input: { employeeId?: unknown; branchId?: unknown; batchIds?: unknown; lines?: unknown; note?: unknown; handover?: unknown }) {
+export async function markHandover(user: SessionUser, input: { employeeId?: unknown; branchId?: unknown; batchIds?: unknown; owedIds?: unknown; lines?: unknown; note?: unknown; handover?: unknown }) {
   const employeeId = text(input.employeeId), branchId = text(input.branchId), note = text(input.note), handover = text(input.handover) || "new";
   const options = await handoverOptions(user, employeeId, branchId);
   if (!options.countOn) throw new Error("The handover count starts on December 1, 2026.");
@@ -107,10 +110,14 @@ export async function markHandover(user: SessionUser, input: { employeeId?: unkn
   const picked = options.batches.filter((batch) => ids.has(batch.id));
   if (!ids.size) throw new Error("Tick at least one batch the MAS is handing over.");
   if (picked.length !== ids.size) throw new Error("A batch ticked is no longer waiting to be remitted (marked, saved or rejected meanwhile). Close the window and open it again.");
+  // Owed shorts ticked (owner, December 10, 2026): paid with this handover, so in what is expected.
+  const owedIds = [...new Set((Array.isArray(input.owedIds) ? input.owedIds : []).map(text).filter(Boolean))];
+  const owedPicked = options.owed.filter((item) => owedIds.includes(item.id));
+  if (owedPicked.length !== owedIds.length) throw new Error("A short ticked is no longer owed by this MAS (paid or changed meanwhile). Close the window and open it again.");
   const { lines, problem } = cleanHandoverLines(input.lines, options.methods);
   if (problem) throw new Error(problem);
   if (note.length > HANDOVER_NOTE_MAX) throw new Error(`The note must be ${HANDOVER_NOTE_MAX} characters or fewer.`);
-  const expected = picked.reduce((cents, batch) => cents + toCents(batch.toRemit), 0) / 100;
+  const expected = (picked.reduce((cents, batch) => cents + toCents(batch.toRemit), 0) + owedPicked.reduce((cents, item) => cents + toCents(item.amount), 0)) / 100;
   const received = handoverReceived(lines);
   const estimate = (toCents(received) - toCents(expected)) / 100;
   if (estimate && note.length < HANDOVER_NOTE_MIN) throw new Error(`${estimate < 0 ? "Short" : "Over"} by ${peso(Math.abs(estimate))}: write a note (at least ${HANDOVER_NOTE_MIN} characters), e.g. MAS to pay Monday.`);
@@ -146,7 +153,15 @@ export async function markHandover(user: SessionUser, input: { employeeId?: unkn
       ...(collectionIds.length ? await currentDb().update(schema.collection_submissions).set(remit).where(and(inArray(schema.collection_submissions.submission_id, collectionIds), eq(schema.collection_submissions.status, "Submitted"))).returning({ id: schema.collection_submissions.submission_id }) : []),
     ];
     if (updated.length !== picked.length) throw new Error("A batch was just marked remitted, saved or rejected by someone else. Nothing was recorded; open the window again.");
-    return { clearingId, remittedAt: manilaStamp(clearedAt), mas: options.mas, batches: picked.length, kinds, received, expected, estimate };
+    // The owed shorts ticked are paid with this handover: by its method (cash when it has cash, as its batches are saved).
+    let owedPaid = 0;
+    if (owedIds.length) {
+      await owedForHandover(currentDb(), owedIds, employeeId, options.branch);
+      const how = handoverBatchMethod(lines);
+      const paid = await markOwedShortsPaid(currentDb(), owedIds, { method: how.cash ? "" : how.method, reference: how.cash ? "" : how.reference, clearingId, how: `handover ${clearingId} (${handoverText(lines)})`.slice(0, 200) });
+      owedPaid = paid.reduce((cents, item) => cents + toCents(item.amount), 0) / 100;
+    }
+    return { clearingId, remittedAt: manilaStamp(clearedAt), mas: options.mas, batches: picked.length, kinds, received, expected, estimate, owedPaid };
   });
 }
 
@@ -215,7 +230,8 @@ export async function settleHandover(input: { clearingId: string; kind: "New Sal
   const [totals] = rowsOf<{ expected: number; sales: number; collections: number }>(await currentDb().execute(sql`select coalesce(sum(due), 0)::float8 as expected, count(*) filter (where kind = 'S')::int as sales, count(*) filter (where kind = 'C')::int as collections from (
     select 'S' as kind, coalesce(remittance_amount, 0) + coalesce(fidelity_amount, 0) + coalesce(penalty_amount, 0) as due from sales where clearing_id = ${row.clearing_id}
     union all select 'C', coalesce(remittance_amount, 0) + coalesce(fidelity_amount, 0) + coalesce(penalty_amount, 0) from collections where clearing_id = ${row.clearing_id} and lower(coalesce(status, '')) = 'posted') saved`));
-  const expected = toCents(Number(totals?.expected) || 0) / 100;
+  // With the owed shorts paid with it (lib/owed-shorts.ts): money in what it received, not an over.
+  const expected = (toCents(Number(totals?.expected) || 0) + toCents(await owedPaidWithHandover(currentDb(), row.clearing_id))) / 100;
   let difference = (toCents(handoverReceived(lines)) - toCents(expected)) / 100;
   // Pending cash of the MAS that day, recorded before this (owner, December 3, 2026): money in the handover for entries
   // still to be encoded is not an over, or it counts twice (once as the over, once as pending cash). Open lines only,

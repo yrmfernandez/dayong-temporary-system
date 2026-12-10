@@ -1100,9 +1100,18 @@ export const turnover_variances = pgTable("turnover_variances", {
   /** Cash that changed hands to settle it, in the clerk's report of settled_on: + the MAS paid the short, − the overage returned. */
   settled_cash: money("settled_cash"),
   settled_on: day("settled_on"),
+  /**
+   * A short owed by the MAS, paid later (owner, December 10, 2026; lib/owed-shorts.ts): the clerk who received it (whose
+   * report has it), the method (blank = cash), its reference no., and the Mark remitted handover it came with, if any.
+   */
+  settled_by_employee_id: text("settled_by_employee_id"),
+  settled_method: text("settled_method"),
+  settled_reference: text("settled_reference"),
+  settled_clearing_id: text("settled_clearing_id"),
   ...encoder(),
 }, (t) => [
   index("turnover_variances_status_idx").on(t.status),
+  index("turnover_variances_settled_clearing_idx").on(t.settled_clearing_id),
   index("turnover_variances_encoder_idx").on(t.encoded_by_employee_id, t.encoded_at),
   index("turnover_variances_remittance_idx").on(t.remittance_id),
   index("turnover_variances_entries_idx").using("gin", t.entry_ids),
