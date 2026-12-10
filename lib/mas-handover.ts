@@ -38,6 +38,8 @@ export type HandoverBatch = {
   kind: "New Sales" | "Collections"; id: string; count: number; collected: number; incentive: number;
   /** What the MAS should hand over for it: collected − incentive, or the whole amount once the deadline passed. */
   toRemit: number; late: boolean; deadline: string; submittedAt: string;
+  /** The Manila day it was sent: batches of another day are not ticked by themselves (handoverDaySplit). */
+  submittedDay: string;
 };
 export type EarlierHandover = { id: string; at: string; covers: string; received: number; text: string; closed: boolean; counted: boolean };
 
@@ -72,12 +74,12 @@ export async function handoverOptions(user: SessionUser, employeeId: string, bra
   for (const item of mine(sales)) {
     const late = Boolean(item.incentiveDeadline) && stamp > item.incentiveDeadline;
     const incentive = late ? 0 : Math.round(item.sales.reduce((sum, card) => sum + saleIncentiveOf(card as Record<string, unknown>, programs, branch.id), 0) * 100) / 100;
-    batches.push({ kind: "New Sales", id: item.id, count: item.saleCount, collected: item.totalAmount, incentive, toRemit: (toCents(item.totalAmount) - toCents(incentive)) / 100, late, deadline: item.incentiveDeadline, submittedAt: item.submittedAt });
+    batches.push({ kind: "New Sales", id: item.id, count: item.saleCount, collected: item.totalAmount, incentive, toRemit: (toCents(item.totalAmount) - toCents(incentive)) / 100, late, deadline: item.incentiveDeadline, submittedAt: item.submittedAt, submittedDay: item.submittedAt ? manilaNow(new Date(item.submittedAt)).date : "" });
   }
   for (const item of mine(collections)) {
     const late = Boolean(item.incentiveDeadline) && stamp > item.incentiveDeadline;
     const incentive = late ? 0 : item.totalIncentive;
-    batches.push({ kind: "Collections", id: item.id, count: item.entryCount, collected: item.totalAmount, incentive, toRemit: (toCents(item.totalAmount) - toCents(incentive)) / 100, late, deadline: item.incentiveDeadline, submittedAt: item.submittedAt });
+    batches.push({ kind: "Collections", id: item.id, count: item.entryCount, collected: item.totalAmount, incentive, toRemit: (toCents(item.totalAmount) - toCents(incentive)) / 100, late, deadline: item.incentiveDeadline, submittedAt: item.submittedAt, submittedDay: item.submittedAt.slice(0, 10) });
   }
   const mas = [...mine(sales), ...mine(collections)][0]?.mas ?? "";
   const { clearings } = schema;

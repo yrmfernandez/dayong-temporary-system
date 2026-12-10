@@ -7,15 +7,15 @@ import { createPortal } from "react-dom";
 import { DenominationCounter } from "@/components/control-total-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { formatDateTime } from "@/lib/date-format";
+import { formatDate, formatDateTime } from "@/lib/date-format";
 import { cashCountTotal, type CashCounts } from "@/lib/entry-controls";
-import { HANDOVER_LINES_MAX, HANDOVER_NOTE_MAX, HANDOVER_NOTE_MIN, type HandoverMethod } from "@/lib/handover-rules";
+import { handoverDaySplit, HANDOVER_LINES_MAX, HANDOVER_NOTE_MAX, HANDOVER_NOTE_MIN, type HandoverMethod } from "@/lib/handover-rules";
 import { toCents } from "@/lib/money";
 
-/** Who is handing over: a MAS in a branch (from the batch the clerk pressed Mark remitted on). */
-export type HandoverTarget = { employeeId: string; branchId: string; mas: string; branch: string };
+/** Who is handing over: a MAS in a branch, and the batch the clerk pressed Mark remitted on (its day starts ticked). */
+export type HandoverTarget = { employeeId: string; branchId: string; mas: string; branch: string; batchId?: string };
 
-type Batch = { kind: "New Sales" | "Collections"; id: string; count: number; collected: number; incentive: number; toRemit: number; late: boolean; deadline: string; submittedAt: string };
+type Batch = { kind: "New Sales" | "Collections"; id: string; count: number; collected: number; incentive: number; toRemit: number; late: boolean; deadline: string; submittedAt: string; submittedDay: string };
 type Earlier = { id: string; at: string; covers: string; received: number; text: string; closed: boolean; counted: boolean };
 type Options = { mas: string; branch: string; batches: Batch[]; earlier: Earlier[]; methods: HandoverMethod[] };
 type Line = { method: string; amount: string; reference: string };
@@ -28,7 +28,8 @@ const peso = (value: number) => value.toLocaleString("en-PH", { style: "currency
  * kinds, ticked), asks how it was remitted (one line per payment; + Add another for part cash, the rest GCash or
  * bank), counts the cash by denomination, and shows received against expected. A short or over needs a note; it is
  * recorded when the last batch is saved. With an earlier handover today, the clerk says whether this is a new one (its
- * time decides the incentive) or part of the earlier one.
+ * time decides the incentive) or part of the earlier one. Only the batches sent on the day of the one pressed start
+ * ticked (December 10, 2026): for each batch sent on another day the clerk says whether it is part of this handover.
  */
 export function MarkRemittedDialog({ target, onClose, onDone }: { target: HandoverTarget | null; onClose: () => void; onDone: (message: string) => void }) {
   // A fresh window (empty lines and count) each time it opens, for each MAS and branch.
@@ -41,6 +42,8 @@ function MarkRemittedWindow({ target, onClose, onDone }: { target: HandoverTarge
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
+  // Batches sent on another day the clerk has answered for (part of this handover or not).
+  const [answered, setAnswered] = useState<Set<string>>(new Set());
   const [lines, setLines] = useState<Line[]>([]);
   const [counts, setCounts] = useState<CashCounts>({});
   const [note, setNote] = useState("");
@@ -54,7 +57,7 @@ function MarkRemittedWindow({ target, onClose, onDone }: { target: HandoverTarge
         if (!live) return;
         if (!response.ok || !result.success) { setError(result.message || "Unable to load the batches."); return; }
         setOptions(result);
-        setTicked(new Set((result.batches as Batch[]).map((batch) => batch.id)));
+        setTicked(new Set(handoverDaySplit(result.batches as Batch[], target.batchId).sameDay.map((batch) => batch.id)));
       })
       .catch(() => { if (live) setError("No connection. Close the window and try again."); });
     return () => { live = false; };
@@ -65,8 +68,15 @@ function MarkRemittedWindow({ target, onClose, onDone }: { target: HandoverTarge
   const received = linesReceived(lines, counts, methods);
   const difference = (toCents(received) - toCents(expected)) / 100;
   const open = (options?.earlier ?? []).filter((item) => !item.closed);
+  const split = useMemo(() => handoverDaySplit(options?.batches ?? [], target.batchId), [options, target.batchId]);
+  const unanswered = split.otherDays.filter((batch) => !answered.has(batch.id)).length;
+  const answer = (id: string, part: boolean) => {
+    setAnswered((current) => new Set(current).add(id));
+    setTicked((current) => { const next = new Set(current); if (part) next.add(id); else next.delete(id); return next; });
+  };
 
-  const problem = !options ? "" : !ticked.size ? "Tick at least one batch the MAS is handing over."
+  const problem = !options ? "" : unanswered ? `Say for ${unanswered === 1 ? "the batch" : `each of the ${unanswered} batches`} sent on another day whether it is part of this handover.`
+    : !ticked.size ? "Tick at least one batch the MAS is handing over."
     : linesProblem(lines, counts, methods)
     || (difference && note.trim().length < HANDOVER_NOTE_MIN ? `Write a note for the ${difference < 0 ? "short" : "over"} (at least ${HANDOVER_NOTE_MIN} characters).` : "");
 
@@ -101,7 +111,8 @@ function MarkRemittedWindow({ target, onClose, onDone }: { target: HandoverTarge
             <section className="space-y-2 border-t pt-3">
               <p className="text-sm font-semibold">1. What is the MAS handing over?</p>
               {!options.batches.length && <p className="text-sm text-muted-foreground">No batch of this MAS is waiting to be remitted in this branch.</p>}
-              {options.batches.map((batch) => (
+              {split.otherDays.length > 0 && split.day && <p className="text-xs text-muted-foreground">Sent {formatDate(split.day)}:</p>}
+              {split.sameDay.map((batch) => (
                 <label key={batch.id} className="flex items-center justify-between gap-3 rounded-lg border p-2 text-sm">
                   <span className="flex min-w-0 items-center gap-2">
                     <input type="checkbox" className="size-4" checked={ticked.has(batch.id)} onChange={(event) => setTicked((current) => { const next = new Set(current); if (event.target.checked) next.add(batch.id); else next.delete(batch.id); return next; })} />
@@ -114,6 +125,28 @@ function MarkRemittedWindow({ target, onClose, onDone }: { target: HandoverTarge
                   <span className="shrink-0 text-right tabular-nums"><strong>{peso(batch.toRemit)}</strong><span className="block text-xs text-muted-foreground">{peso(batch.collected)} − {peso(batch.incentive)}</span></span>
                 </label>
               ))}
+              {split.otherDays.length > 0 && (
+                <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                  <p className="text-sm font-semibold">Sent on another day: is it part of this handover?</p>
+                  <p className="text-xs">A separate submission is not handed over with this one by itself. Part of this handover: the MAS is handing its money over now, with the rest (now decides its incentive). Separate: it stays waiting; if the MAS remitted it on its own day, mark it remitted on its own and change its Date Remitted with a reason when you save it.</p>
+                  {split.otherDays.map((batch) => (
+                    <div key={batch.id} className="space-y-1 rounded-lg border border-amber-200 bg-card p-2 text-sm text-card-foreground dark:border-amber-900">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="min-w-0">
+                          <span className={`mr-2 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${batch.kind === "New Sales" ? "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200" : "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200"}`}>{batch.kind}</span>
+                          {batch.count} {batch.kind === "New Sales" ? `sale${batch.count === 1 ? "" : "s"}` : `member${batch.count === 1 ? "" : "s"}`} · submitted <strong>{formatDateTime(batch.submittedAt)}</strong>
+                          {batch.late && <span className="block text-xs font-medium text-amber-700">Deadline passed: the whole amount is due, no incentive</span>}
+                        </span>
+                        <span className="shrink-0 text-right tabular-nums"><strong>{peso(batch.toRemit)}</strong><span className="block text-xs text-muted-foreground">{peso(batch.collected)} − {peso(batch.incentive)}</span></span>
+                      </div>
+                      <div role="radiogroup" aria-label={`Batch submitted ${formatDateTime(batch.submittedAt)}`} className="flex flex-wrap gap-x-4 gap-y-1">
+                        <label className="flex items-center gap-2"><input type="radio" name={`day-${batch.id}`} checked={answered.has(batch.id) && ticked.has(batch.id)} onChange={() => answer(batch.id, true)} /><span>Part of this handover</span></label>
+                        <label className="flex items-center gap-2"><input type="radio" name={`day-${batch.id}`} checked={answered.has(batch.id) && !ticked.has(batch.id)} onChange={() => answer(batch.id, false)} /><span>Separate: not handed over now</span></label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
               <p className="text-xs text-muted-foreground">To remit = collected − incentive (an estimate: the save works it out again, with Fidelity and any penalty). Untick a batch not paid yet: it stays waiting.</p>
             </section>
 

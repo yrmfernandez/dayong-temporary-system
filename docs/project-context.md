@@ -34,6 +34,15 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Mark remitted: a batch sent on another day is asked, not ticked by itself (2026-12-10)
+
+- **Asked:** "the mas submit collections yesterday, then today. the remitted date will not be the same but in the system it detect as one batch just like in baliok branch. we should handle something like this that if the next submission is part in the previous submission or not".
+- **Found (production, read-only):** the batches are kept apart on the server (a MAS's submit is only added to a batch sent the same day, `addToTodaysBatch`). Baliok has ORO, CARMELINA with three waiting (Dec 7, Dec 9, Dec 10) and ITANG, ROMALYN with two (Dec 8, Dec 10). They became one in the **Mark remitted** window: it listed every waiting batch of the MAS ticked, so pressing it on one marked all of them remitted together at the time pressed.
+- **Done:** [handover-rules.ts](../lib/handover-rules.ts) `handoverDaySplit(batches, anchorId)`: the day of the batch pressed (or, without it, the latest day) and the batches of that day and of other days. [mas-handover.ts](../lib/mas-handover.ts) `handoverOptions` gives each batch its Manila `submittedDay`. `HandoverTarget.batchId` is passed from Collections and New Sales. [mark-remitted-dialog.tsx](../components/mark-remitted-dialog.tsx) ticks only that day's batches and lists the others under **Sent on another day: is it part of this handover?**, each with **Part of this handover** / **Separate: not handed over now**; the handover cannot be recorded until each is answered. Test added. No migration; the server is unchanged in what it accepts.
+- **Checks:** 400 tests pass. Type check, lint and build pass. Not tried in a browser.
+- **In progress:** none.
+- **To do:** commit and push; try it in a browser (Baliok, ORO, CARMELINA: Mark remitted on the Dec 10 batch shows Dec 7 and Dec 9 apart, unticked until answered).
+
 ### MAS phone MAM: filter by branch, month, status and program; collected or to collect this month (2026-12-10)
 
 - **Asked:** "make a mock-up mam in mobile view for mas … filter by branch, date, status and program … tell if the member is already collected this month, which members needs to be collected this month"; then "apply this mock-up" (mockup `C:\Users\ferna\Downloads\mas-mobile-mam-mockup.html`).

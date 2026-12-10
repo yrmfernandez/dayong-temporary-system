@@ -8161,6 +8161,22 @@ test('handover rules: method lines, cash from the pieces, merging, how the batch
   assert.equal(rules.handoverCountOn('2026-12-01'), true);
 });
 
+test('Mark remitted: only the batches sent on the day of the one pressed start ticked; another day is asked (owner, December 10, 2026)', () => {
+  const { handoverDaySplit } = harness().load('lib/handover-rules.ts');
+  const batches = [{ id: 'C-DEC9', submittedDay: '2026-12-09' }, { id: 'C-DEC10', submittedDay: '2026-12-10' }, { id: 'S-DEC10', submittedDay: '2026-12-10' }];
+  const ids = (list) => list.map((batch) => batch.id);
+  const today = handoverDaySplit(batches, 'C-DEC10');
+  assert.equal(today.day, '2026-12-10');
+  assert.deepEqual(ids(today.sameDay), ['C-DEC10', 'S-DEC10'], 'New Sales of the same day goes with it');
+  assert.deepEqual(ids(today.otherDays), ['C-DEC9']);
+  const yesterday = handoverDaySplit(batches, 'C-DEC9');
+  assert.deepEqual(ids(yesterday.sameDay), ['C-DEC9']);
+  assert.deepEqual(ids(yesterday.otherDays), ['C-DEC10', 'S-DEC10']);
+  assert.deepEqual(ids(handoverDaySplit(batches).sameDay), ['C-DEC10', 'S-DEC10'], 'without the batch pressed: the latest day');
+  assert.deepEqual(ids(handoverDaySplit(batches, 'GONE').otherDays), ['C-DEC9'], 'a batch no longer waiting: the latest day');
+  assert.deepEqual(handoverDaySplit([], 'C-1'), { day: '', sameDay: [], otherDays: [] });
+});
+
 test('Mark remitted from December 1: one handover with method lines and count, the short worked out once when the last batch is saved (owner, November 28, 2026)', async () => {
   const as = (user) => {
     const h = harness(user);

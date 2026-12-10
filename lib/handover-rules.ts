@@ -112,3 +112,14 @@ export function storedHandoverLines(value: unknown): HandoverLine[] {
 /** The note kept with the handover's short or over (lib/turnover-variance.ts): starts with Handover, see varianceSource. */
 export const handoverVarianceNote = (clearingId: string, lines: HandoverLine[], expected: number, kinds: string, note: string) =>
   `Handover ${clearingId}: received ${peso(handoverReceived(lines))} (${handoverText(lines)}) for ${kinds}, expected ${peso(expected)}${text(note) ? `: ${text(note)}` : ""}`.slice(0, 300);
+
+/**
+ * Batches sent on different days are not one handover by themselves (owner, December 10, 2026: a MAS of Baliok
+ * submitted collections yesterday and again today; both were ticked in Mark remitted and recorded together at today's
+ * time, though they were remitted on different days). The day of the batch Mark remitted was pressed on (or, without
+ * one, the latest day) starts ticked; each batch from another day waits for the clerk: part of this handover or not.
+ */
+export function handoverDaySplit<T extends { id: string; submittedDay: string }>(batches: T[], anchorId = "") {
+  const day = batches.find((batch) => batch.id === anchorId)?.submittedDay ?? batches.reduce((latest, batch) => batch.submittedDay > latest ? batch.submittedDay : latest, "");
+  return { day, sameDay: batches.filter((batch) => batch.submittedDay === day), otherDays: batches.filter((batch) => batch.submittedDay !== day) };
+}

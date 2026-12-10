@@ -1326,7 +1326,7 @@ export default function CollectionsPage() {
    */
   async function markRemitted(submission: CollectionSubmissionSummary) {
     // From December 1, 2026: one window for the whole handover, New Sales and Collections, with the method and the count.
-    if (handoverCountOn(manilaNow().date)) { setHandoverTarget({ employeeId: submission.masEmployeeId, branchId: submission.branchId, mas: submission.mas, branch: submission.branch }); return; }
+    if (handoverCountOn(manilaNow().date)) { setHandoverTarget({ employeeId: submission.masEmployeeId, branchId: submission.branchId, mas: submission.mas, branch: submission.branch, batchId: submission.id }); return; }
     const remit = Math.round((submission.totalAmount - submission.totalIncentive) * 100) / 100;
     if (!await confirmDialog(`Mark ${submission.mas}'s batch remitted now (${formatCurrency(remit)} to remit)? Only once the cash is in your hands: this time decides the incentive.`)) return;
     const send = (handover = "") => fetch("/api/collection-submissions", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "remit", id: submission.id, handover }) })

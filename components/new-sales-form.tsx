@@ -1316,7 +1316,7 @@ export function NewSalesForm({ mode = "clerk" }: { mode?: "clerk" | "mas" }) {
    */
   const markRemitted = async (submission: SubmissionSummary) => {
     // From December 1, 2026: one window for the whole handover, New Sales and Collections, with the method and the count.
-    if (handoverCountOn(manilaNow().date)) { setHandoverTarget({ employeeId: submission.masEmployeeId, branchId: submission.branchId, mas: submission.mas, branch: submission.branch }); return; }
+    if (handoverCountOn(manilaNow().date)) { setHandoverTarget({ employeeId: submission.masEmployeeId, branchId: submission.branchId, mas: submission.mas, branch: submission.branch, batchId: submission.id }); return; }
     if (!await confirmDialog(`Mark ${submission.mas}'s New Sales remitted now (${submission.saleCount} sale${submission.saleCount === 1 ? "" : "s"}, ${formatPeso(submission.totalAmount)} collected)? Only once the cash is in your hands: this time decides the incentive.`)) return;
     const send = (handover = "") => fetch("/api/sale-submissions", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "remit", id: submission.id, handover }) })
       .then(async (response) => ({ response, result: await response.json() }));
