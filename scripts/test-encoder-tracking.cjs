@@ -4026,7 +4026,12 @@ test('pending cash per MAS: in the cash on hand until encoded, in parts or with 
   await assert.rejects(() => sys(() => pendingCash.linkPendingToBatch(late.id, { batchKey: 'CBT-COL-4' }, by)), /already all linked/);
   await assert.rejects(() => sys(() => pendingCash.linkPendingToBatch(late.id, { batchKey: 'CBT-NONE' }, by)), /not one of Maria's batches/);
   await assert.rejects(() => sys(() => pendingCash.linkPendingToBatch(late.id, { batchKey: 'CBT-COL-3', amount: 400 }, by)), /Only ₱300\.00/);
-  const linked = await sys(() => pendingCash.linkPendingToBatch(late.id, { batchKey: 'CBT-COL-3' }, by));
+  // Locked by the day of the batch, not the day received (December 10, 2026: BARRIENTOS, RUTCHELYN's Dec 7 line, approved
+  // in the audit, encoded in a Dec 10 batch was refused).
+  const lockDays = [];
+  await assert.rejects(() => sys(() => pendingCash.linkPendingToBatch(late.id, { batchKey: 'CBT-COL-3' }, by, async (day) => { lockDays.push(day); return `Your report for ${day} is approved in the audit and locked.`; })), /is approved in the audit/);
+  const linked = await sys(() => pendingCash.linkPendingToBatch(late.id, { batchKey: 'CBT-COL-3' }, by, async (day) => { lockDays.push(day); return ''; }));
+  assert.deepEqual(lockDays, ['2026-12-03', '2026-12-03'], 'the batch was encoded on Dec 3');
   assert.deepEqual([linked.amount, linked.encodedOn, linked.left], [300, '2026-12-03', 0]);
   assert.equal((await report('daily', '2026-12-03')).cash.pendingStill, 350, 'encoded the day received: not pending at its end');
   // Without a confirmed count (CABALLERO, JENNY, December 2, 2026): received one day, encoded the next, counted once.

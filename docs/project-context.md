@@ -34,6 +34,14 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### Encoded here refused for pending cash of an approved day (2026-12-10)
+
+- **Asked:** "encoded here button is not working in reports. check rutchelyn reports in baliok".
+- **Found (production, read-only):** BARRIENTOS, RUTCHELYN's pending cash PND-20261207072819-48EU (CANCILLER, MICHAEL, ₱1,100, received Dec 7) has one batch to link, CBT-20261210011225-HDJH (Collections encoded Dec 10, ₱1,100). The action was refused with "Your report for Dec 7, 2026 is approved in the audit and locked": the lock was checked on the day received, though the link is counted on the batch's day (`applied_on`), so Dec 7 does not change. The refusal only showed at the top of the report, so the button looked dead. Dec 10 is not locked.
+- **Done:** [pending-cash.ts](../lib/pending-cash.ts) `linkPendingToBatch` takes a `lockProblem` check and runs it on the batch's encoded day; [the report route](../app/api/clerk-report/route.ts) passes `reportLockProblem` for it instead of locking by the day received. [pending-cash-panel.tsx](../components/pending-cash-panel.tsx) says in the box when it was not linked. Test added to the pending cash test. No migration.
+- **In progress:** none.
+- **To do:** commit and push (after the 0073 migration step above, same push); Rutchelyn presses Encoded here again on the Dec 7 line.
+
 ### A short the MAS pays later: owed, collected at Mark remitted or with MAS paid now (2026-12-10)
 
 - **Asked:** "we need to handle something like this in future, how? in easy way to settle the short". Owner chose: **MAS owes it** (approval offers MAS will pay later; collected at the next Mark remitted, ticked, or with MAS paid now on the report) and **paid by cash, GCash or bank**.

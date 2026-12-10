@@ -114,7 +114,7 @@ export function PendingCashPanel({ report, masChoices, act, saving }: { report: 
                         const amount = Math.min(line.left, batch.free);
                         return <div key={batch.key} className="flex flex-wrap items-center justify-between gap-2">
                           <span>{batch.kind} encoded {showDate(batch.encodedOn)} · Date Remitted {showDate(batch.dateRemitted)} · {batch.entryIds.length} entr{batch.entryIds.length === 1 ? "y" : "ies"} · ₱{peso(batch.free)}{batch.linked ? ` not linked (of ₱${peso(batch.total)})` : ""}</span>
-                          <Button type="button" size="sm" variant="outline" disabled={saving} onClick={async () => { if (await act({ action: "link-pending", id: line.id, batchKey: batch.key, amount })) setLinking(null); }}>Encoded here ₱{peso(amount)}</Button>
+                          <Button type="button" size="sm" variant="outline" disabled={saving} onClick={async () => { if (await act({ action: "link-pending", id: line.id, batchKey: batch.key, amount })) setLinking(null); else setLinking((current) => current && { ...current, message: "Not linked: the reason is in the message at the top of the report." }); }}>Encoded here ₱{peso(amount)}</Button>
                         </div>;
                       })}
                       <Button type="button" size="sm" variant="ghost" onClick={() => setLinking(null)}>Close</Button>

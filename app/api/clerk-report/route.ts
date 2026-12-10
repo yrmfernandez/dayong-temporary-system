@@ -125,7 +125,7 @@ async function lockedBy(body: Record<string, unknown>, employeeId: string) {
   if (action === "close-pending") days.push([manilaNow().date, "daily"]);
   // A short paid later is in today's report (lib/owed-shorts.ts).
   if (action === "pay-owed-short") days.push([manilaNow().date, "daily"]);
-  if (action === "link-pending") days.push([await clerkItemDay("pending", id), "daily"]);
+  // link-pending: locked by the day of the batch it is linked to, checked in linkPendingToBatch (not the day received).
   if (action === "save-notes" || action === "save-cash-beg") {
     const kind = asAuditPeriod(body.kind);
     days.push([periodStart(kind, text(body.date)), kind]);
@@ -252,7 +252,7 @@ export const POST = withEncoder(async (request: Request) => {
         return Response.json({ success: true, message: "Pending cash voided." });
       // A line whose cash was encoded before it was recorded (owner, December 2, 2026).
       case "link-pending": {
-        const linked = await linkPendingToBatch(text(body.id), { batchKey: body.batchKey, amount: body.amount }, { employeeId: user.employeeId, isAdmin: await canManageUsers() });
+        const linked = await linkPendingToBatch(text(body.id), { batchKey: body.batchKey, amount: body.amount }, { employeeId: user.employeeId, isAdmin: await canManageUsers() }, (day) => reportLockProblem(user.employeeId, day, "daily"));
         return Response.json({ success: true, message: `₱${linked.amount.toFixed(2)} of pending cash ${linked.id} marked encoded on ${linked.encodedOn}${linked.left > 0 ? `; ₱${linked.left.toFixed(2)} still pending` : ""}.` });
       }
       case "close-pending": {

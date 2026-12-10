@@ -346,7 +346,7 @@ export async function encodedBatchesFor(id: string, by: { employeeId: string; is
  * Links a line to a batch already encoded: that much of it was encoded on the batch's day (it leaves the pending cash
  * from that day's report). No more than still pending, nor than the batch's cash not yet linked.
  */
-export async function linkPendingToBatch(id: string, input: { batchKey?: unknown; amount?: unknown }, by: { employeeId: string; isAdmin: boolean }) {
+export async function linkPendingToBatch(id: string, input: { batchKey?: unknown; amount?: unknown }, by: { employeeId: string; isAdmin: boolean }, lockProblem?: (day: string) => Promise<string>) {
   getEncoder();
   return inTransaction(async () => {
     const row = await lockLine(id);
@@ -355,6 +355,11 @@ export async function linkPendingToBatch(id: string, input: { batchKey?: unknown
     const batch = (await batchesFor(row)).find((item) => item.key === text(input.batchKey));
     if (!batch) throw new Error(`That batch is not one of ${row.mas_name}'s batches you encoded on or after ${row.received_on}.`);
     if (batch.free <= 0) throw new Error("That batch is already all linked to pending cash.");
+    // The link changes only the report of the day the batch was encoded (applied_on), not the day received (owner,
+    // December 10, 2026: BARRIENTOS, RUTCHELYN's Dec 7 pending cash, encoded in a Dec 10 batch, was refused because Dec 7
+    // is approved in the audit). So the audit lock is the batch's day.
+    const locked = lockProblem ? await lockProblem(batch.encodedOn) : "";
+    if (locked) throw new Error(locked);
     const line = lineAsOf(row, await usesOf(row.pending_id), "9999-12-31");
     const amount = round(Number(input.amount ?? Math.min(line.left, batch.free)));
     if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter how much of the pending cash this batch encoded.");
