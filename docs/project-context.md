@@ -34,6 +34,13 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### RAMIREZ, FE: an October 29 clearing for collections held for a waiver (2026-12-11)
+
+- **Asked:** the save showed "RAMIREZ, FE is not in Clearing for Collections in MINTAL on 2026-10-29 ..."; owner: "add a clearing that is dated the supposed date remitted, because the situation is it is remitted in oct 29, but not encoded because there is no waiver, the waiver just came in today".
+- **Done (production, 2026-12-11, owner asked):** [add-clearing-ramirez-20261029.mts](../scripts/add-clearing-ramirez-20261029.mts) added **CLR-20261211053540-B4P0**: RAMIREZ, FE (MD-2026-0015), MINTAL, Collections only, dated 2026-10-29 at 00:00 (time not known), Open, under CABALLERO, JENNY (MD-2026-0078), who cleared her on Dec 11 (CLR-20261211023251-JLDU, CLR-20261211024546-4C4U, both Encoded). The Clearing check for Oct 29 now passes. No code change; clerk reports do not read clearings.
+- **In progress:** none.
+- **To do:** CABALLERO, JENNY picks the Oct 29 RAMIREZ, FE clearing in From Clearing (Date Remitted becomes 2026-10-29), encodes the collections with the Waiver, and saves. Any member picks on an open draft have to be chosen again after picking the clearing.
+
 ### Total amount remitted on a returned batch; Columnar New Sales columns (2026-12-11)
 
 - **Asked:** "when an entry is rejected, clerk can't edit the total amount remitted. in columnar new sales columns are: MAS, Member, Address, Application #, claimant/beneficiary, program, amount, contact #, doi".
