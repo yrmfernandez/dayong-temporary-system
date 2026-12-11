@@ -1,3 +1,6 @@
+import { asc, inArray } from "drizzle-orm";
+
+import { getDb, schema } from "@/lib/db";
 import { getBranches } from "@/lib/google-sheets-data";
 import { inventoryBranches } from "@/lib/inventory";
 import { getEntriesForRange, type DayEntry } from "@/lib/todays-entries";
@@ -39,6 +42,25 @@ const toRow = (entry: DayEntry): ColumnarRow => ({
   note: entry.noIncentiveReason ? `No incentive: ${entry.noIncentiveReason}` : entry.differentIncentiveLabel ?? "",
 });
 
+/**
+ * The New Sales details the Columnar shows (owner, December 11, 2026): address, member contact no., DOI, and the claimant,
+ * else the beneficiaries ("SURNAME, FIRST"), by sale ID. Only the sales in the report are read.
+ */
+async function saleDetails(ids: string[]) {
+  const found = new Map<string, { address: string; contact: string; doi: string; claimant: string }>();
+  if (!ids.length) return found;
+  const { sales, beneficiaries } = schema;
+  const [saleRows, beneficiaryRows] = await Promise.all([
+    getDb().select({ id: sales.sale_id, address: sales.address, contact: sales.member_contact, claimant: sales.claimant_name, doi: sales.doi }).from(sales).where(inArray(sales.sale_id, ids)),
+    getDb().select({ saleId: beneficiaries.sale_id, surname: beneficiaries.surname, firstName: beneficiaries.first_name }).from(beneficiaries).where(inArray(beneficiaries.sale_id, ids)).orderBy(asc(beneficiaries.row_seq)),
+  ]);
+  for (const row of saleRows) {
+    const named = beneficiaryRows.filter((item) => item.saleId === row.id).map((item) => [text(item.surname), text(item.firstName)].filter(Boolean).join(", ")).filter(Boolean);
+    found.set(row.id, { address: text(row.address), contact: text(row.contact), doi: text(row.doi).slice(0, 10), claimant: text(row.claimant) || named.join("; ") });
+  }
+  return found;
+}
+
 export async function columnarReport(viewer: { employeeId: string; everyBranch: boolean }, input: { kind: ColumnarKind; from: string; to: string; branch?: string; mas?: string }) {
   if (!isDate(input.from) || !isDate(input.to)) throw new Error("Choose the dates encoded.");
   if (input.from > input.to) throw new Error("The first date must be on or before the last date.");
@@ -59,10 +81,15 @@ export async function columnarReport(viewer: { employeeId: string; everyBranch: 
   const masNames = [...new Set(chosen.map(masOf))].sort((a, b) => a.localeCompare(b));
   const shown = text(input.mas) ? chosen.filter((entry) => same(masOf(entry), input.mas)) : chosen;
 
+  const details = input.kind === "sales" ? await saleDetails(shown.map((entry) => entry.id)) : null;
+  const rowOf = (entry: DayEntry): ColumnarRow => {
+    const row = toRow(entry), sale = details?.get(entry.id);
+    return details ? { ...row, mas: masOf(entry), applicationNumber: entry.applicationNumber, address: sale?.address ?? "", contact: sale?.contact ?? "", doi: sale?.doi ?? "", claimant: sale?.claimant ?? "" } : row;
+  };
   const byMas = new Map<string, DayEntry[]>();
   for (const entry of shown) { const key = masOf(entry); byMas.set(key, [...(byMas.get(key) ?? []), entry]); }
   const groups: ColumnarGroup[] = [...byMas.entries()].sort(([a], [b]) => (a === "DTO" ? 1 : 0) - (b === "DTO" ? 1 : 0) || a.localeCompare(b)).map(([mas, list]) => {
-    const rows = list.map(toRow).sort((a, b) => a.date.localeCompare(b.date) || a.orNumber.localeCompare(b.orNumber, undefined, { numeric: true }));
+    const rows = list.map(rowOf).sort((a, b) => a.date.localeCompare(b.date) || a.orNumber.localeCompare(b.orNumber, undefined, { numeric: true }));
     const amount = round(rows.reduce((sum, row) => sum + row.amount, 0)), incentive = round(rows.reduce((sum, row) => sum + row.incentive, 0));
     const fidelity = round(list.reduce((sum, entry) => sum + entry.fidelity, 0));
     return { mas, rows, fidelity, totals: { accounts: rows.length, amount, incentive, net: round(amount - incentive), remit: round(amount - incentive + fidelity) } };

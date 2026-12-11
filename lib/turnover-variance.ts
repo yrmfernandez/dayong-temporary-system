@@ -307,6 +307,43 @@ export async function followEntriesEdit(tx: Queryable, remittanceId: string, cha
   return { id: row.variance_id, before: Number(row.difference), difference, settled: difference === 0 };
 }
 
+/** A handover's short or over (lib/mas-handover.ts settleHandover): it covers every batch of the handover, not one. */
+export const isHandoverVariance = (note: string) => text(note).startsWith("Handover CLR-");
+
+/**
+ * The Total amount remitted typed on a returned batch (owner, December 11, 2026: "when an entry is rejected, clerk can't
+ * edit the total amount remitted"): the turnover amount the batch's next slip records as received. The open short or
+ * over takes it, against the entries as now saved (`systemTotal`), and is settled as Remittance corrected when they match;
+ * a batch that had none gets one, under the clerk and the time the batch was encoded, so it is in the report of that day
+ * as when it was first saved. Not for a handover's short or over (it covers the whole handover). Returns what it did.
+ */
+export async function setReturnedTurnover(tx: Queryable, input: {
+  entryIds: string[]; kind: "New Sales" | "Collections"; branch: string; mas: string; accountableEmployeeId: string; dateRemitted: string;
+  encodedBy: { userId: string; employeeId: string; name: string; at: string }; controlTotal: number; systemTotal: number; note: string;
+}) {
+  const t = schema.turnover_variances;
+  const actor = getEncoder();
+  const controlTotal = toCents(input.controlTotal) / 100, systemTotal = toCents(input.systemTotal) / 100;
+  const difference = (toCents(controlTotal) - toCents(systemTotal)) / 100;
+  const open = await openVarianceFor(input.entryIds, tx);
+  if (open && isHandoverVariance(open.note)) throw new Error("This batch's short or over is its handover's, so the total amount remitted is the handover's. Ask an administrator to correct the handover.");
+  if (open) {
+    await tx.update(t).set({
+      control_total: controlTotal, system_total: systemTotal, difference, note: [open.note, input.note].filter(Boolean).join(" | ").slice(0, 1000),
+      ...(difference === 0 ? { status: "Resolved", resolution: input.note.slice(0, 500), resolved_by_name: actor.name, resolved_at: actor.encodedAt, settlement: "Remittance corrected", settled_cash: 0, settled_on: manilaNow().date } : {}),
+    }).where(eq(t.variance_id, open.id));
+    return { id: open.id, before: open.difference, difference, settled: difference === 0 };
+  }
+  if (!difference || !input.entryIds.length) return null;
+  const id = createReadableId("TOV");
+  await tx.insert(t).values({
+    variance_id: id, kind: input.kind, entry_ids: input.entryIds, branch: input.branch, mas: input.mas, accountable_employee_id: input.accountableEmployeeId || null,
+    date_remitted: input.dateRemitted || null, control_total: controlTotal, system_total: systemTotal, difference, note: input.note.slice(0, 1000) || null,
+    encoded_by_user_id: input.encodedBy.userId || null, encoded_by_employee_id: input.encodedBy.employeeId || null, encoded_by_name: input.encodedBy.name || null, encoded_at: input.encodedBy.at || actor.encodedAt,
+  });
+  return { id, before: 0, difference, settled: false };
+}
+
 /** The Manila day a slip's open short or over was encoded: the clerk's report it is on (for that report's audit lock). */
 export async function openVarianceDayOfSlip(remittanceId: string) {
   const t = schema.turnover_variances;

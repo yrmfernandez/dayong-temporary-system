@@ -45,6 +45,12 @@ export function surnameFirst(name: string) {
 export type ColumnarRow = {
   id: string; memberName: string; memberNumber: string; orNumber: string; date: string; dateRemitted: string; branch: string; program: string;
   monthOf: string; nop: string; amount: number; percent: number; incentive: number; net: number; note: string;
+  /**
+   * New Sales (owner, December 11, 2026: "in columnar new sales columns are: MAS, Member, Address, Application #,
+   * claimant/beneficiary, program, amount, contact #, doi"): the MAS on each row, the sale's address, application no.,
+   * claimant (else its beneficiaries), member contact no. and DOI. Not on Collections.
+   */
+  mas?: string; address?: string; applicationNumber?: string; claimant?: string; contact?: string; doi?: string;
 };
 export type ColumnarGroup = {
   mas: string; rows: ColumnarRow[];

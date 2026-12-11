@@ -45,6 +45,8 @@ import { HandoverSaveBar, MarkRemittedDialog, useHandover, type HandoverTarget }
 import { handoverCountOn } from "@/lib/handover-rules";
 import { blockingDateProblem, dateWarnings } from "@/lib/date-checks";
 import { ReceiptPhotosPicker, uploadBatchPhotos, type PickedPhoto } from "@/components/receipt-photos-picker";
+import { ReturnedRemittedField, typedRemitted, type ReturnedRemitted } from "@/components/returned-remitted-field";
+import { toCents } from "@/lib/money";
 import { RemittanceSummary } from "@/components/remittance-summary";
 import {
   Select,
@@ -180,7 +182,7 @@ type CollectionEntry = {
 };
 
 /** A Returned batch open on the form (owner, November 6, 2026): it is corrected in place, keeping IDs and receipt photos. */
-type ReturnedEdit = { ids: string[]; person: string; branch: string; returnReason: string; encodedOn: string };
+type ReturnedEdit = { ids: string[]; person: string; branch: string; returnReason: string; encodedOn: string; remitted: ReturnedRemitted };
 
 function createEmptyCollection(id: string): CollectionEntry {
   return {
@@ -369,6 +371,8 @@ export default function CollectionsPage() {
   // any account of the branch, and the clerk who received the cash is accountable (app/api/collections/route.ts).
   const [dto, setDto] = useState(false);
   const [returnedEdit, setReturnedEdit] = useState<ReturnedEdit | null>(null);
+  // The returned batch's Total amount remitted (owner, December 11, 2026; components/returned-remitted-field.tsx).
+  const [remittedTotal, setRemittedTotal] = useState("");
   // ORC defaults to No for each batch; Yes must be selected for a Collector batch.
   const [orc, setOrc] = useState(false);
   // A Date Remitted moved off the clearing day needs a reason (encoding delayed by meetings and the like; lib/clearing.ts).
@@ -1156,6 +1160,10 @@ export default function CollectionsPage() {
     });
     const kept = collections.filter((entry) => entry.savedId);
     const stays = new Set(kept.map((entry) => entry.savedId));
+    // Sent only when changed, so a batch whose entries were fixed keeps working as before.
+    const remitted = typedRemitted(remittedTotal);
+    if (edit.remitted.editable && remitted === null) { setSaveMessage("Enter the total amount remitted: what the MAS handed over for this batch."); return; }
+    const remittedChanged = edit.remitted.editable && remitted !== null && toCents(remitted) !== toCents(edit.remitted.amount);
     setSaving(true);
     try {
       const response = await fetch("/api/my-entries/batch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
@@ -1163,6 +1171,7 @@ export default function CollectionsPage() {
         collectedBy: dto ? "DTO" : collectedBy, orc: orc && !dto && collectedBy === "Collector", penalty: penaltyAmount, penaltyNote: penaltyAmount > 0 ? penaltyNote.trim() : "", fidelity: fidelityAmount, fidelityPaidBy: paidBy.fidelity, fidelityReference: paidBy.fidelityReference, penaltyPaidBy: paidBy.penalty, penaltyReference: paidBy.penaltyReference,
         entries: [...kept.map((entry) => ({ id: entry.savedId, ...details(entry), monthTo: entry.monthTo, accountId: entry.accountId, months: getMonthDifference(entry.monthFrom, entry.monthTo) })),
           ...edit.ids.filter((id) => !stays.has(id)).map((id) => ({ id, remove: true }))],
+        ...(remittedChanged ? { remittedTotal: remitted } : {}),
         added: collections.filter((entry) => !entry.savedId).map((entry) => ({ ...details(entry), accountId: entry.accountId, monthFrom: entry.monthFrom, monthTo: entry.monthTo, nopFrom: entry.nopFrom, nopTo: entry.nopTo })),
       }) });
       const result = await response.json();
@@ -1214,7 +1223,8 @@ export default function CollectionsPage() {
       setHistories(Object.fromEntries(loaded.map((item) => [item.entry.id, item.history])));
       setActiveCollectionId("collection-1");
       setNextCollectionId(loaded.length + 1);
-      setReturnedEdit({ ids, person: batch.person, branch: batch.branch, returnReason: batch.returnReason, encodedOn: batch.encodedOn });
+      setReturnedEdit({ ids, person: batch.person, branch: batch.branch, returnReason: batch.returnReason, encodedOn: batch.encodedOn, remitted: batch.remitted });
+      setRemittedTotal(batch.remitted.amount.toFixed(2));
       setSaveMessage(loaded.map((item) => item.problem).filter(Boolean).join(" "));
     } catch (error) {
       setSaveMessage(error instanceof Error ? error.message : "Unable to open the batch.");
@@ -2193,6 +2203,7 @@ export default function CollectionsPage() {
                 <span className="text-muted-foreground">Total remittance <strong className="tabular-nums text-foreground">{totalDue === null ? "pending" : formatCurrency(totalDue)}</strong></span>
                 <span className="text-muted-foreground">{collections.length} {collections.length === 1 ? "entry" : "entries"}</span>
               </div>
+              {returnedEdit && <ReturnedRemittedField id="returned-remitted" value={remittedTotal} onChange={setRemittedTotal} remitted={returnedEdit.remitted} totalRemittance={totalDue} />}
               {!returnedEdit && handover && <HandoverSaveBar handover={handover} />}
               {!returnedEdit && !handover && !dto && <PendingCashBox pending={pending} mas={mas} />}
               {!returnedEdit && !handover && <ControlTotalField id="control-total" allowZero={isCashPayment && allowZeroCount} title="The net total the MAS wrote on the turnover sheet: amount collected less incentives, plus Fidelity. Not the total collections, and not copied from the summary." value={controlTotal} onChange={setControlTotal} note={controlTotalNote} onNoteChange={setControlTotalNote} totalRemittance={isCashPayment ? cashDue : totalDue} cash={isCashPayment} counts={cashCounts} onCountsChange={setCashCounts}

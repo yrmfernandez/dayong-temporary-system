@@ -7,9 +7,11 @@ import { planDeletion } from "@/lib/admin-delete";
 import { clearingProblem } from "@/lib/clearing";
 import { DATE_REMITTED_REASON_MIN } from "@/lib/clearing-kinds";
 import { blockingDateProblem } from "@/lib/date-checks";
-import { currentDb, inTransaction, schema, type Transaction } from "@/lib/db";
+import { currentDb, inTransaction, schema, type Queryable, type Transaction } from "@/lib/db";
 import { entryKey, personKey, recordedApplicationNumbers, recordedMembersByPerson, recordedOrNumbers } from "@/lib/duplicate-entries";
 import { getEmployees } from "@/lib/employees";
+import { getEncoder } from "@/lib/encoder-context";
+import { storedHandoverLines } from "@/lib/handover-rules";
 import { saleBatchKey } from "@/lib/entry-batches";
 import { checkBackdate, DOI_TIME_MESSAGE, INCOMPLETE_APPLICATION_MESSAGE, isDoiTime, isIncompleteApplicationNumber } from "@/lib/entry-controls";
 import { getBranches, getPrograms } from "@/lib/google-sheets-data";
@@ -27,6 +29,7 @@ import { findActivePaymentMethod } from "@/lib/remittance-methods";
 import { manilaNow } from "@/lib/remittance-deadline";
 import { toCents } from "@/lib/money";
 import { phoneKey } from "@/lib/match-keys";
+import { isHandoverVariance, openVarianceFor, setReturnedTurnover } from "@/lib/turnover-variance";
 
 /**
  * Editing a Returned batch (owner, October 12, 2026). When the approver returns a batch (rejects its remittance slip),
@@ -116,6 +119,12 @@ export type EditableBatch = {
     /** New Sales: everything else on the sale, editable (owner, October 17, 2026). */
     sale?: SaleDetails & { hasCollections: boolean };
   }>;
+  /**
+   * The Total amount remitted (owner, December 11, 2026): what the MAS handed over for the batch, the amount its next slip
+   * records as received: the turnover amount of its open short or over, else the entries as saved (with Fidelity, not the
+   * penalty). Not editable on a handover (its amount is the handover's), with `note` saying why.
+   */
+  remitted: { amount: number; editable: boolean; note: string };
   /** New Sales: the active programs the sale may move to, with how their amount works. */
   programs?: Array<{ id: string; name: string; rate: number; amount: number; flexible: boolean; amountEditable: boolean }>;
 };
@@ -166,6 +175,21 @@ async function returnReason(remittanceId: string | null) {
   return text(row?.reason);
 }
 
+type MoneyRow = { remittance_amount: unknown; fidelity_amount: unknown; clearing_id: string | null; amount_paid?: unknown };
+/** The entries' remittance with Fidelity (no penalty), as a slip expects: a New Sale with no remittance saved is its amount paid. */
+const entriesTotal = (rows: MoneyRow[]) => round(rows.reduce((sum, row) => sum + Number(row.remittance_amount ?? row.amount_paid ?? 0) + Number(row.fidelity_amount ?? 0), 0));
+const HANDOVER_REMITTED = "This batch was saved under a MAS handover, so its total amount remitted is the handover's. Ask an administrator to correct the handover.";
+
+/** The batch's Total amount remitted, and whether the clerk may change it here (see EditableBatch.remitted). */
+async function remittedOf(rows: MoneyRow[], ids: string[], db: Queryable = currentDb()) {
+  const variance = await openVarianceFor(ids, db);
+  const amount = variance ? variance.controlTotal : entriesTotal(rows);
+  const clearingIds = [...new Set(rows.map((row) => text(row.clearing_id)).filter(Boolean))];
+  const handovers = clearingIds.length ? await db.select({ lines: schema.clearings.handover_lines }).from(schema.clearings).where(inArray(schema.clearings.clearing_id, clearingIds)) : [];
+  const onHandover = (variance && isHandoverVariance(variance.note)) || handovers.some((row) => storedHandoverLines(row.lines).length > 0);
+  return { amount, editable: !onHandover, note: onHandover ? HANDOVER_REMITTED : "" };
+}
+
 /** What the editor shows for a Returned batch. */
 /** `branch` (New Sales): list the MAS choices of that branch instead, when the clerk picks another branch for the batch. */
 export async function getReturnedBatch(ids: string[], by: By, branch = ""): Promise<EditableBatch> {
@@ -193,6 +217,7 @@ export async function getReturnedBatch(ids: string[], by: By, branch = ""): Prom
         .sort((a, b) => a.name.localeCompare(b.name)),
       masChoices: await masChoices(text(branch) || text(first.branch), day(first.date_remitted), text(first.accountable_employee_id)),
       branchChoices: (await getBranches()).filter((item) => item.status === "active" || entryKey(item.name) === entryKey(first.branch)).map((item) => item.name).sort((a, b) => a.localeCompare(b)),
+      remitted: await remittedOf(rows, rows.map((row) => row.sale_id), db),
       encodedOn: manilaDate(first.encoded_at), kind: "New Sale", branch: text(first.branch), person: text(first.mas), personEmployeeId: text(first.accountable_employee_id), returnReason: await returnReason(first.linked_remittance_id),
       dateRemitted: day(first.date_remitted), dateRemittedReason: text(first.date_remitted_reason), paymentMethod: text(first.payment_method) || "Cash", paymentReference: text(first.payment_reference), collectedBy: "", orc: false,
       penalty: rows.reduce((sum, row) => sum + Number(row.penalty_amount ?? 0), 0), penaltyNote: rows.map((row) => text(row.penalty_note)).find(Boolean) ?? "",
@@ -229,7 +254,7 @@ export async function getReturnedBatch(ids: string[], by: By, branch = ""): Prom
   };
   return {
     kind: "Collection", branch: text(first.branch), person: text(first.accountable_name) || text(first.mas), personEmployeeId: text(first.accountable_employee_id), returnReason: await returnReason(first.linked_remittance_id),
-    encodedOn: manilaDate(first.encoded_at), memberMas: text(first.mas), dto: text(first.accountable_role) === "DTO",
+    encodedOn: manilaDate(first.encoded_at), memberMas: text(first.mas), dto: text(first.accountable_role) === "DTO", remitted: await remittedOf(rows, rows.map((row) => row.collection_id), db),
     dateRemitted: day(first.date_remitted), dateRemittedReason: text(first.date_remitted_reason), paymentMethod: text(first.remittance_method) || "Cash", paymentReference: text(first.payment_reference), collectedBy: text(first.collected_by_role) || "MAS",
     orc: text(first.collected_by_role) === "Collector" && rows.some(orcOf),
     penalty: rows.reduce((sum, row) => sum + Number(row.penalty_amount ?? 0), 0), penaltyNote: rows.map((row) => text(row.penalty_note)).find(Boolean) ?? "",
@@ -290,6 +315,8 @@ export type BatchEditInput = {
   entries: EntryInput[];
   /** Collections: new entries for the batch. */
   added?: AddedCollection[];
+  /** The Total amount remitted, sent only when the clerk changed it (owner, December 11, 2026); left out, as it is. */
+  remittedTotal?: number | string;
   note?: string;
 };
 
@@ -349,6 +376,21 @@ export async function saveReturnedBatch(input: BatchEditInput, by: By) {
     dateRemittedReason = text(input.dateRemittedReason).slice(0, 300);
     if (dateRemittedReason.length < DATE_REMITTED_REASON_MIN) throw new Error("Enter the reason the Date Remitted was changed.");
   }
+  // The Total amount remitted, when the clerk changed it (owner, December 11, 2026): checked before anything is saved.
+  let remitted: { before: number; typed: number } | null = null;
+  if (input.remittedTotal !== undefined && input.remittedTotal !== null && String(input.remittedTotal).trim() !== "") {
+    const typed = Number(input.remittedTotal);
+    if (!Number.isFinite(typed) || typed <= 0) throw new Error("Enter the total amount remitted: what the MAS handed over for this batch.");
+    const now = await remittedOf(rows, rows.map(idOf));
+    if (toCents(typed) !== toCents(now.amount)) {
+      if (!now.editable) throw new Error(now.note);
+      // Its short or over is in the report of the day the batch was encoded: not once the audit approved that report.
+      const { reportLockProblem } = await import("@/lib/daily-audit");
+      const lock = await reportLockProblem(text(first.encoded_by_employee_id), encodedOn);
+      if (lock) throw new Error(lock);
+      remitted = { before: now.amount, typed: round(typed) };
+    }
+  }
   const branch = allBranches.find((item) => item.name.trim().toLowerCase() === branchName.toLowerCase());
   const corrections: Array<{ module: string; id: string; before: unknown; after: unknown }> = [];
   const calendar = await loadWorkCalendar(branchName);
@@ -365,6 +407,23 @@ export async function saveReturnedBatch(input: BatchEditInput, by: By) {
     }
     if (batch.kind === "New Sale") await saveSales(tx, kept as typeof batch.sales, changes, { calendar, dateRemitted, dateRemittedReason, method: method.name, penalty, penaltyNote, fidelity, paidColumns, encodedOn, today, branchId: branch?.id ?? "", corrections, mas: newMas, branch: movedBranch?.name ?? null });
     else await saveCollections(tx, kept as typeof batch.collections, changes, { calendar, dateRemitted, dateRemittedReason, method: method.name, reference: text(input.paymentReference), collectedBy: text(input.collectedBy), added, addedIds, first: batch.collections[0], orc: input.orc, penalty, penaltyNote, fidelity, paidColumns, encodedOn, today, branchId: branch?.id ?? "", corrections });
+    // The Total amount remitted changed: the batch's short or over follows it, against the entries as now saved.
+    if (remitted) {
+      const ids = [...kept.map(idOf), ...addedIds];
+      const list = sql.join(ids.map((id) => sql`${id}`), sql`, `);
+      const result = await tx.execute(batch.kind === "New Sale"
+        ? sql`select coalesce(sum(coalesce(remittance_amount, amount_paid, 0) + coalesce(fidelity_amount, 0)), 0)::float8 as total from sales where sale_id in (${list})`
+        : sql`select coalesce(sum(coalesce(remittance_amount, 0) + coalesce(fidelity_amount, 0)), 0)::float8 as total from collections where collection_id in (${list})`);
+      const [sum] = (Array.isArray(result) ? result : (result as { rows?: unknown[] }).rows ?? []) as Array<{ total: number }>;
+      const entriesNow = round(Number(sum?.total ?? 0));
+      const peso = (value: number) => value.toLocaleString("en-PH", { style: "currency", currency: "PHP" });
+      const variance = await setReturnedTurnover(tx, {
+        entryIds: ids, kind: batch.kind === "New Sale" ? "New Sales" : "Collections", branch: branchName, mas: accountableName, accountableEmployeeId: accountableId, dateRemitted,
+        encodedBy: { userId: text(first.encoded_by_user_id), employeeId: text(first.encoded_by_employee_id), name: text(first.encoded_by_name), at: text(first.encoded_at) },
+        controlTotal: remitted.typed, systemTotal: entriesNow, note: `Total amount remitted ${peso(remitted.before)} → ${peso(remitted.typed)} on the returned batch, by ${getEncoder().name}`,
+      });
+      corrections.push({ module: "Total amount remitted", id: ids[0], before: { totalRemitted: remitted.before }, after: { totalRemitted: remitted.typed, entries: entriesNow, variance } });
+    }
     // Off its handover now, paid by bank or e-wallet (owner, December 3, 2026: BARRIENTOS, RUTCHELYN's ALACRE batch left
     // its handover with a new Date Remitted and was never in Bank Deposits): its own non-cash record, unless one already
     // names the batch (the handover's, lib/mas-handover.ts settleHandover).
@@ -384,8 +443,8 @@ export async function saveReturnedBatch(input: BatchEditInput, by: By) {
   });
   // The saved batch stands even if the correction log cannot be written; the Audit Log has every change as well.
   for (const change of corrections) await recordCorrection(change.module, change.id, reason, change.before, change.after).catch(() => {});
-  const edited = corrections.filter((change) => !change.module.startsWith("Delete")).length - addedIds.length;
-  const message = `Saved: ${edited} entr${edited === 1 ? "y" : "ies"} changed${addedIds.length ? `, ${addedIds.length} added` : ""}${removed.length ? `, ${removed.length} removed` : ""}${newMas ? `; the batch now goes to ${newMas.name}` : ""}${movedBranch ? `; it is now in ${movedBranch.name}` : ""}. The batch stays Returned; press Resubmit batch when it is right.`;
+  const edited = corrections.filter((change) => !change.module.startsWith("Delete") && change.module !== "Total amount remitted").length - addedIds.length;
+  const message = `Saved: ${edited} entr${edited === 1 ? "y" : "ies"} changed${addedIds.length ? `, ${addedIds.length} added` : ""}${removed.length ? `, ${removed.length} removed` : ""}${newMas ? `; the batch now goes to ${newMas.name}` : ""}${movedBranch ? `; it is now in ${movedBranch.name}` : ""}${remitted ? `; total amount remitted ${remitted.before.toLocaleString("en-PH", { style: "currency", currency: "PHP" })} → ${remitted.typed.toLocaleString("en-PH", { style: "currency", currency: "PHP" })}` : ""}. The batch stays Returned; press Resubmit batch when it is right.`;
   return { message, addedIds };
 }
 

@@ -27,9 +27,12 @@ const KIND_LABEL: Record<ColumnarKind, string> = { collections: "Collections", s
 
 /**
  * Columnar (owner, December 4, 2026; lib/columnar.ts): New Sales and Collections on their own tabs, by date encoded
- * (a range), grouped by MAS: member, OR no., date, program, month of, NOP, amount, %, incentive, net; after each MAS its
- * Fidelity and what it remitted. Entry Clerks see their branches; Administrators and Finance every branch.
+ * (a range), grouped by MAS. Collections: member, OR no., date, program, month of, NOP, amount, %, incentive, net; after
+ * each MAS its Fidelity and what it remitted. New Sales (owner, December 11, 2026): MAS, member, address, application no.,
+ * claimant / beneficiary, program, amount, contact no., DOI, with each MAS's subtotal. Entry Clerks see their branches;
+ * Administrators and Finance every branch.
  */
+const SALES_COLUMNS = ["MAS", "Member", "Address", "Application #", "Claimant / Beneficiary", "Program", "Amount", "Contact #", "DOI"] as const;
 export default function ColumnarPage() {
   const [kind, setKind] = useState<ColumnarKind>("collections");
   const [from, setFrom] = useState("");
@@ -61,6 +64,7 @@ export default function ColumnarPage() {
 
   function exportTable(): ExportTable {
     const report = data!;
+    if (report.kind === "sales") return exportSales(report);
     const columns: ExportColumn[] = [
       { label: "#", format: "number", width: 0.4 }, { label: "Member", width: 2 }, { label: kind === "sales" ? "OR / App. no." : "OR no.", width: 0.9 }, { label: "Date", width: 0.9 },
       ...(showBranch ? [{ label: "Branch", width: 0.9 }] : []), { label: "Plan / Program", width: 1.6 }, { label: "Month of", width: 1 }, { label: "NOP", width: 0.6 },
@@ -87,6 +91,28 @@ export default function ColumnarPage() {
       title: `Columnar: ${KIND_LABEL[kind]}`, fileName: `columnar-${kind}-${report.from}-to-${report.to}${report.branch ? `-${report.branch.replace(/\W+/g, "-").toLowerCase()}` : ""}`, landscape: true,
       meta: [["Date encoded", period], ["Branch", report.branch || (report.everyBranch ? "All branches" : "All my branches")], ...(mas ? [["MAS", mas] as [string, string]] : [])],
       sections, signatures: ["Prepared by", "Checked by"],
+    };
+  }
+
+  function exportSales(report: Data): ExportTable {
+    const columns: ExportColumn[] = [
+      { label: "MAS", width: 1.5 }, ...(showBranch ? [{ label: "Branch", width: 0.9 }] : []), { label: "Member", width: 1.6 }, { label: "Address", width: 2 }, { label: "Application #", width: 0.9 },
+      { label: "Claimant / Beneficiary", width: 1.6 }, { label: "Program", width: 1.2 }, { label: "Amount", format: "money" }, { label: "Contact #", width: 1 }, { label: "DOI", width: 0.9 },
+    ];
+    const blank = (count: number) => Array.from({ length: count }, () => "");
+    const lead = showBranch ? 7 : 6;
+    return {
+      title: "Columnar: New Sales", fileName: `columnar-sales-${report.from}-to-${report.to}${report.branch ? `-${report.branch.replace(/\W+/g, "-").toLowerCase()}` : ""}`, landscape: true,
+      meta: [["Date encoded", period], ["Branch", report.branch || (report.everyBranch ? "All branches" : "All my branches")], ...(mas ? [["MAS", mas] as [string, string]] : [])],
+      sections: [{
+        heading: "New Sales", columns,
+        rows: report.groups.flatMap((group) => [
+          ...group.rows.map((row) => [row.mas ?? group.mas, ...(showBranch ? [row.branch] : []), row.memberName, row.address ?? "", row.applicationNumber ?? "", row.claimant ?? "", row.program, row.amount, row.contact ?? "", row.doi ? showDate(row.doi) : ""]),
+          [`Subtotal ${group.mas} (${group.totals.accounts})`, ...blank(lead - 1), group.totals.amount, "", ""],
+        ]),
+        totals: [`TOTAL (${report.totals.accounts})`, ...blank(lead - 1), report.totals.amount, "", ""],
+      }],
+      signatures: ["Prepared by", "Checked by"],
     };
   }
 
@@ -122,7 +148,7 @@ export default function ColumnarPage() {
         {error && <p role="alert" className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200">{error}</p>}
       </CardHeader>
       <CardContent>
-        {!data ? <p className="py-6 text-sm text-muted-foreground">Loading...</p> : <div className="overflow-x-auto rounded-lg border">
+        {!data ? <p className="py-6 text-sm text-muted-foreground">Loading...</p> : data.kind === "sales" ? <SalesTable data={data} showBranch={showBranch} period={period} /> : <div className="overflow-x-auto rounded-lg border">
           <table className="w-full min-w-[1080px] text-sm">
             <thead className="bg-muted/50 text-left"><tr>
               {["#", "Member", kind === "sales" ? "OR / App. no." : "OR no.", "Date", ...(showBranch ? ["Branch"] : []), "Plan / Program", "Month of", "NOP"].map((label) => <th key={label} className="p-2.5">{label}</th>)}
@@ -161,8 +187,44 @@ export default function ColumnarPage() {
             </tr></tfoot>}
           </table>
         </div>}
-        {data && data.groups.length > 0 && <p className="mt-2 text-xs text-muted-foreground">Net = amount less the MAS&apos;s incentive (%). Fidelity is what each MAS handed in with these entries. The grand total&apos;s last column is net plus Fidelity.</p>}
+        {data && data.kind === "collections" && data.groups.length > 0 && <p className="mt-2 text-xs text-muted-foreground">Net = amount less the MAS&apos;s incentive (%). Fidelity is what each MAS handed in with these entries. The grand total&apos;s last column is net plus Fidelity.</p>}
       </CardContent>
     </Card>
   </section>;
+}
+
+/** New Sales (owner, December 11, 2026): one row per sale with its MAS, a subtotal after each MAS, and the grand total. */
+function SalesTable({ data, showBranch, period }: { data: Data; showBranch: boolean; period: string }) {
+  const lead = showBranch ? 7 : 6;
+  return <div className="overflow-x-auto rounded-lg border">
+    <table className="w-full min-w-[1080px] text-sm">
+      <thead className="bg-muted/50 text-left"><tr>
+        {SALES_COLUMNS.slice(0, 1).map((label) => <th key={label} className="p-2.5">{label}</th>)}
+        {showBranch && <th className="p-2.5">Branch</th>}
+        {SALES_COLUMNS.slice(1).map((label) => <th key={label} className={`p-2.5 ${label === "Amount" ? "text-right" : ""}`}>{label}</th>)}
+      </tr></thead>
+      <tbody>
+        {data.groups.map((group) => <Fragment key={group.mas}>
+          {group.rows.map((row) => <tr key={row.id} className="border-t align-top">
+            <td className="p-2.5">{row.mas ?? group.mas}</td>
+            {showBranch && <td className="p-2.5">{row.branch}</td>}
+            <td className="p-2.5"><span className="font-medium">{row.memberName}</span><span className="block text-xs text-muted-foreground">{row.memberNumber}{row.note ? ` · ${row.note}` : ""}</span></td>
+            <td className="p-2.5">{row.address}</td>
+            <td className="p-2.5">{row.applicationNumber}</td>
+            <td className="p-2.5">{row.claimant}</td>
+            <td className="p-2.5">{row.program}</td>
+            <td className="p-2.5 text-right tabular-nums">{money(row.amount)}</td>
+            <td className="p-2.5 whitespace-nowrap">{row.contact}</td>
+            <td className="p-2.5 whitespace-nowrap">{row.doi ? showDate(row.doi) : ""}</td>
+          </tr>)}
+          <tr className="border-t bg-muted/40 font-semibold"><td colSpan={lead} className="p-2.5 text-right">Subtotal {group.mas} ({group.totals.accounts} {group.totals.accounts === 1 ? "sale" : "sales"})</td><td className="p-2.5 text-right tabular-nums">{money(group.totals.amount)}</td><td colSpan={2} /></tr>
+        </Fragment>)}
+        {!data.groups.length && <tr><td colSpan={lead + 3} className="p-8 text-center text-muted-foreground">No new sales encoded {period ? `on ${period}` : "in this period"}.</td></tr>}
+      </tbody>
+      {data.groups.length > 0 && <tfoot><tr className="border-t-2 font-bold">
+        <td colSpan={lead} className="p-2.5 text-right">GRAND TOTAL ({data.totals.accounts} sales)</td>
+        <td className="p-2.5 text-right tabular-nums">{money(data.totals.amount)}</td><td colSpan={2} />
+      </tr></tfoot>}
+    </table>
+  </div>;
 }

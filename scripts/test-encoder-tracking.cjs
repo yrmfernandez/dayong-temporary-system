@@ -6377,6 +6377,50 @@ test('Vendor Payables: a bill without payment is cancelled; one with payments is
   assert.equal((await (await vendors.GET()).json()).canVoidPayments, true);
 });
 
+test('a Returned batch: the clerk can change the Total amount remitted, and its short or over follows (December 11, 2026)', async () => {
+  await seedClerk();
+  const h = harness();
+  const rules = h.load('lib/account-rules.ts');
+  const today = rules.todayInManila(), month = today.slice(0, 7);
+  const next = rules.monthName(rules.monthIndex(month) + 1);
+  h.rows.Employees = [[], ['DPE-0002', 'MAS-2', 'BR-1', 'MAS', 'active']];
+  h.rows.Branches = [[], ['BR-1', 'BR-1', '', '', '', '', '', '', '', '', '', '', 'active']];
+  h.rows['Employee Branches'] = [[], ['EBA-1', 'DPE-0002', 'BR-1']];
+  h.rows['Remittance Methods'] = [[], ['PMT-CASH', 'Cash', true, false, 'active'], ['PMT-GCASH', 'GCash', false, true, 'active']];
+  await seedAccount({ doi: month + '-01' });
+  await seed('employees', [{ employee_id: 'DPE-0002', full_name: 'MAS-2' }]);
+  await seed('program_incentives', [{ incentive_id: 'I1', program_id: 'DP-1', role: 'MAS', from_month: 1, to_month: 999, incentive_type: 'percentage', mark_up: 50, incentive_amount: 50 }]);
+  const collections = h.load('app/api/collections/route.ts');
+  const entry = { memberNumber: 'PH-1', programId: 'DP-1', monthFrom: next, monthTo: next, amountCollected: 350, nopFrom: 2, nopTo: 2, orNumber: '1001 C', orDate: today };
+  const saved = await collections.POST(request({ branch: 'BR-1', mas: 'MAS-2', accountableEmployeeId: 'DPE-0002', dateRemitted: today, collectedBy: 'MAS', paymentMethod: 'GCash', paymentReference: 'GC-778811', controlTotal: 200, collections: [entry] }));
+  assert.equal(saved.status, 201, JSON.stringify(await saved.clone().json()));
+  const [{ collection_id: id, share }] = await query('select collection_id, remittance_amount::float8 as share from collections');
+  assert.equal(share, 200);
+  await query("update collections set remittance_status = 'Returned', linked_remittance_id = null");
+  const variances = () => query('select control_total::float8 as control, system_total::float8 as system, difference::float8 as difference, status, settlement, encoded_by_employee_id as by from turnover_variances order by row_seq');
+  assert.deepEqual(await variances(), [], 'saved matching');
+
+  const route = h.load('app/api/my-entries/batch/route.ts');
+  const load = async () => (await (await route.GET(new Request(`http://localhost/api/my-entries/batch?ids=${id}`))).json()).batch.remitted;
+  assert.deepEqual(await load(), { amount: 200, editable: true, note: '' }, 'the entries as saved, editable');
+  const post = (body) => route.POST(request({ ids: [id], dateRemitted: today, paymentMethod: 'GCash', paymentReference: 'GC-778811', collectedBy: 'MAS', entries: [{ id, orNumber: '1001 C', orDate: today, amount: 350, months: 1 }], ...body }));
+
+  assert.match((await (await post({ remittedTotal: -5 })).json()).message, /total amount remitted/, 'a negative amount is refused');
+  // The MAS handed over 175, not 200: a short of 25 under the clerk who encoded the batch.
+  const short = await post({ remittedTotal: 175 });
+  const shortResult = await short.clone().json();
+  assert.equal(short.status, 200, JSON.stringify(shortResult));
+  assert.match(shortResult.message, /total amount remitted ₱200\.00 → ₱175\.00/);
+  assert.deepEqual(await variances(), [{ control: 175, system: 200, difference: -25, status: 'Open', settlement: null, by: 'DPE-0001' }]);
+  assert.equal((await load()).amount, 175, 'the turnover amount now');
+  // Back to 200: the short is settled as Remittance corrected (no cash).
+  assert.equal((await post({ remittedTotal: 200 })).status, 200);
+  assert.deepEqual((await variances()).map((row) => [row.difference, row.status, row.settlement]), [[0, 'Resolved', 'Remittance corrected']]);
+  // Left out (not changed): nothing new is recorded.
+  assert.equal((await post({})).status, 200);
+  assert.equal((await variances()).length, 1);
+});
+
 test('Columnar: entries by date encoded grouped by MAS with their Fidelity; Entry Clerks see their branches, Administrators and Finance every branch (December 4, 2026)', async () => {
   const clerk = { userId: 'U2', employeeId: 'DPE-0002', name: 'Clerk One', roleNames: ['Entry Clerk'], permissions: {} };
   const h = harness(clerk);
@@ -6399,6 +6443,14 @@ test('Columnar: entries by date encoded grouped by MAS with their Fidelity; Entr
     col('C8', { or_number: '108 T', or_date: '2026-11-30', mas: 'Ben Mas', accountable_name: 'Ben Mas', collection_batch_id: 'CBT-7' }),
     col('C7', { or_number: '107 T', member_id: 'MEM-2', member_number: 'PH-2', mas: 'Ben Mas', accountable_name: 'Ben Mas', collection_batch_id: 'CBT-6' }),
   ]);
+  // New Sales (owner, December 11, 2026): MAS, member, address, application #, claimant / beneficiary, program, amount, contact #, DOI.
+  await seed('sales', [
+    { sale_id: 'S1', branch: 'Toril', mas: 'Ana Mas', member_number: 'PH-1', surname: 'SANTOS', first_name: 'ANA', program_id: 'DP-1', amount_paid: 400, remittance_amount: 300, application_no: '5001', or_date: '2026-12-01', doi: '2026-12-01',
+      address: 'P-3 Toril', member_contact: '09171234567', claimant_name: 'SANTOS, PEDRO', encoded_at: '2026-12-02T02:00:00Z', encoded_by_employee_id: 'DPE-0002', date_remitted: '2026-12-02' },
+    { sale_id: 'S2', branch: 'Toril', mas: 'Ana Mas', member_number: 'PH-2', surname: 'ABAD', first_name: 'ZOE', program_id: 'DP-1', amount_paid: 350, remittance_amount: 250, application_no: '5002', or_date: '2026-12-02', doi: '2026-12-02',
+      address: 'Crossing', member_contact: '09180000000', encoded_at: '2026-12-02T03:00:00Z', encoded_by_employee_id: 'DPE-0002', date_remitted: '2026-12-02' },
+  ]);
+  await seed('beneficiaries', [{ beneficiary_id: 'BEN-1', member_id: 'MEM-2', sale_id: 'S2', surname: 'ABAD', first_name: 'LEO' }]);
   const route = h.load('app/api/columnar/route.ts');
   const get = async (query) => (await route.GET(new Request(`http://localhost/api/columnar?${query}`))).json();
 
@@ -6420,7 +6472,14 @@ test('Columnar: entries by date encoded grouped by MAS with their Fidelity; Entr
   assert.deepEqual((await get('kind=collections&from=2026-12-01&to=2026-12-03&mas=Mas, Ben')).groups.map((group) => group.mas), ['Mas, Ben'], 'one MAS');
   assert.match((await get('kind=collections&from=2026-12-01&to=2026-12-03&branch=Calinan')).message, /one of your branches/);
   assert.match((await get('kind=collections&from=2026-01-01&to=2026-12-03')).message, /at most 93 days/);
-  assert.deepEqual((await get('kind=sales&from=2026-12-01&to=2026-12-03')).groups, [], 'New Sales on their own tab');
+  // New Sales on their own tab.
+  const newSales = await get('kind=sales&from=2026-12-01&to=2026-12-03');
+  assert.equal(newSales.success, true, newSales.message);
+  assert.deepEqual(newSales.groups.map((group) => group.mas), ['Mas, Ana']);
+  assert.deepEqual(newSales.groups[0].rows.map((row) => [row.mas, row.memberName, row.address, row.applicationNumber, row.claimant, row.program, row.amount, row.contact, row.doi]),
+    [['Mas, Ana', 'SANTOS, ANA', 'P-3 Toril', '5001', 'SANTOS, PEDRO', 'DP-1', 400, '09171234567', '2026-12-01'], ['Mas, Ana', 'ABAD, ZOE', 'Crossing', '5002', 'ABAD, LEO', 'DP-1', 350, '09180000000', '2026-12-02']],
+    'the claimant, else the beneficiaries');
+  assert.equal(newSales.totals.amount, 750);
 
   for (const role of [{ name: 'admin', roleNames: ['Administrator'], permissions: { manageUsers: true } }, { name: 'fin', roleNames: ['Finance'], permissions: {} }]) {
     h.setUser({ userId: 'U9', employeeId: 'DPE-0009', ...role });

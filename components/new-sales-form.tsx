@@ -77,12 +77,13 @@ import { useLiveRefresh } from "@/lib/use-live-refresh";
 import { ClearingPicker } from "@/components/clearing-picker";
 import { ParkedDrafts } from "@/components/parked-drafts";
 import { ReceiptPhotosPicker, uploadBatchPhotos, type PickedPhoto } from "@/components/receipt-photos-picker";
+import { ReturnedRemittedField, typedRemitted, type ReturnedRemitted } from "@/components/returned-remitted-field";
 import { useParkedDrafts } from "@/lib/use-parked-drafts";
 import { DATE_REMITTED_REASON_MIN } from "@/lib/clearing-kinds";
 import { enterToNextField } from "@/lib/enter-to-next";
 import { formatDate as showDate, formatDateTime as showDateTime } from "@/lib/date-format";
 import { manilaToday } from "@/lib/manila-date";
-import { formatPeso } from "@/lib/money";
+import { formatPeso, toCents } from "@/lib/money";
 
 type ProgramApiResponse = {
   success: boolean;
@@ -285,7 +286,7 @@ type SubmissionSummary = {
 };
 type MasProfile = { employeeId: string; name: string; branches: Array<{ id: string; name: string }> };
 /** A Returned batch open on the form (owner, November 6, 2026): corrected in place, keeping IDs and receipt photos. */
-type ReturnedEdit = { ids: string[]; branch: string; person: string; personEmployeeId: string; returnReason: string; encodedOn: string; paymentReference: string; masChoices: Array<{ id: string; name: string; cleared: boolean }>; branchChoices: string[] };
+type ReturnedEdit = { ids: string[]; branch: string; person: string; personEmployeeId: string; returnReason: string; encodedOn: string; paymentReference: string; masChoices: Array<{ id: string; name: string; cleared: boolean }>; branchChoices: string[]; remitted: ReturnedRemitted };
 
 export function NewSalesForm({ mode = "clerk" }: { mode?: "clerk" | "mas" }) {
   const masMode = mode === "mas";
@@ -304,6 +305,8 @@ export function NewSalesForm({ mode = "clerk" }: { mode?: "clerk" | "mas" }) {
   // How many sales the opened batch had: the MAS may add more the same day, and the save of an older copy is refused.
   const [submissionCount, setSubmissionCount] = useState<number | undefined>(undefined);
   const [returnedEdit, setReturnedEdit] = useState<ReturnedEdit | null>(null);
+  // The returned batch's Total amount remitted (owner, December 11, 2026; components/returned-remitted-field.tsx).
+  const [remittedTotal, setRemittedTotal] = useState("");
   // The Clearing entry the batch was filled from (components/clearing-picker.tsx).
   const [clearingId, setClearingId] = useState("");
   // The Date Remitted starts on the clearing day; moved off it (encoding delayed by meetings and the like), it needs a
@@ -1355,6 +1358,10 @@ Is this cash part of that handover?`) ? "same"
       claimantName: sale.member.claimant.completeName, claimantContact: sale.member.claimant.contactNumber, claimantSameAddress: sale.member.claimant.sameAsMemberAddress, claimantAddress: sale.member.claimant.address.houseBlockLot,
       programId: programOf(sale)?.id ?? sale.program.programId, beneficiaries: sale.beneficiaries.map((item) => ({ surname: item.surname, firstName: item.firstName, middleName: item.middleName, birthdate: item.birthdate, relationship: item.relationship })),
     });
+    // Sent only when changed, so a batch whose entries were fixed keeps working as before.
+    const remitted = typedRemitted(remittedTotal);
+    if (edit.remitted.editable && remitted === null) { setSaveMessage("Enter the total amount remitted: what the MAS handed over for this batch."); return; }
+    const remittedChanged = edit.remitted.editable && remitted !== null && toCents(remitted) !== toCents(edit.remitted.amount);
     setSaving(true);
     try {
       const masEmployeeId = edit.masChoices.find((item) => item.name === mas)?.id ?? edit.personEmployeeId;
@@ -1364,6 +1371,7 @@ Is this cash part of that handover?`) ? "same"
         entries: [...sales.map((sale) => ({ id: sale.id, applicationNumber: sale.applicationNumber, orDate: sale.orDate, amount: amountPaidOf(sale), backdateReason: sale.backdateReason ?? "", doiTime: sale.doiTime ?? "",
           noIncentive: noIncentiveOn(sale), noIncentiveReason: noIncentiveOn(sale) ? (sale.noIncentiveReason ?? "").trim() : "", cashOnSpot: cashOnSpotOn(sale), sale: details(sale) })),
           ...edit.ids.filter((id) => !stays.has(id)).map((id) => ({ id, remove: true }))],
+        ...(remittedChanged ? { remittedTotal: remitted } : {}),
       }) });
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.message || "Unable to save the batch.");
@@ -1419,7 +1427,8 @@ Is this cash part of that handover?`) ? "same"
       setPaymentMethod(batch.paymentMethod); setPenalty(batch.penalty > 0 ? String(batch.penalty) : ""); setPenaltyNote(batch.penaltyNote); setFidelity(batch.fidelity > 0 ? String(batch.fidelity) : ""); setPaidBy(batch.paidBy ?? { fidelity: "", fidelityReference: "", penalty: "", penaltyReference: "" });
       setSales(cards);
       setExpandedSales(Object.fromEntries(cards.map((sale, index) => [sale.id, index === 0])));
-      setReturnedEdit({ ids, branch: batch.branch, person: batch.person, personEmployeeId: batch.personEmployeeId, returnReason: batch.returnReason, encodedOn: batch.encodedOn, paymentReference: batch.paymentReference, masChoices: batch.masChoices ?? [], branchChoices: batch.branchChoices ?? [] });
+      setReturnedEdit({ ids, branch: batch.branch, person: batch.person, personEmployeeId: batch.personEmployeeId, returnReason: batch.returnReason, encodedOn: batch.encodedOn, paymentReference: batch.paymentReference, masChoices: batch.masChoices ?? [], branchChoices: batch.branchChoices ?? [], remitted: batch.remitted });
+      setRemittedTotal(batch.remitted.amount.toFixed(2));
       setSaveMessage("");
     } catch (error) {
       setSaveMessage(error instanceof Error ? error.message : "Unable to open the batch.");
@@ -3313,6 +3322,7 @@ Is this cash part of that handover?`) ? "same"
             {saveMessage && <p role="status" className="mt-1 font-medium">{saveMessage}</p>}
           </div>
           {/* Its own line under the totals and buttons, so the totals keep their width (owner, December 1, 2026). */}
+          {!masMode && returnedEdit && <ReturnedRemittedField id="sales-returned-remitted" value={remittedTotal} onChange={setRemittedTotal} remitted={returnedEdit.remitted} totalRemittance={saleTotalDue} />}
           {!masMode && !returnedEdit && handover && <HandoverSaveBar handover={handover} className="lg:order-last lg:basis-full" />}
           {!masMode && !returnedEdit && !handover && <PendingCashBox pending={pending} mas={mas} />}
           {!masMode && !returnedEdit && !handover && (
