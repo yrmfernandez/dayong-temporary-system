@@ -747,8 +747,12 @@ async function saveCollections(tx: Transaction, rows: Array<typeof collections.$
       if (later && (toCents(amount) !== toCents(Number(row.amount_collected)) || monthTo !== text(row.month_to).slice(0, 7))) throw new Error(`${label}: OR ${later.orNumber} was recorded after it, so its months and amount cannot change here. Ask an administrator.`);
       if (!later) {
         const before = payments.filter((payment) => payment.enrollmentId === account.id && payment.nopFrom < nopFrom);
-        validatePayment(account, [...payments.filter((payment) => payment.enrollmentId !== account.id), ...before],
-          { monthFrom, monthTo, nopFrom, nopTo, amount, orDate, orNumber, waiver, collectedByRole: common.collectedBy, originalMas: text(row.original_mas) }, common.today);
+        try {
+          validatePayment(account, [...payments.filter((payment) => payment.enrollmentId !== account.id), ...before],
+            { monthFrom, monthTo, nopFrom, nopTo, amount, orDate, orNumber, waiver, collectedByRole: common.collectedBy, originalMas: text(row.original_mas) }, common.today);
+        } catch (error) {
+          throw new Error(`${label}: ${error instanceof Error ? error.message : "cannot be saved."}`);
+        }
       }
     }
     // Different incentives (owner, November 6, 2026): only on a MAS batch, with the incentive typed on the collection
@@ -826,7 +830,12 @@ async function saveCollections(tx: Transaction, rows: Array<typeof collections.$
     if (orc && reactivation) throw new Error(`${label}: a reactivation cannot be in an ORC batch.`);
     const originalMas = common.collectedBy === "Collector" ? text(first.mas) : "";
     const input = { monthFrom: text(entry.monthFrom).slice(0, 7), monthTo: text(entry.monthTo).slice(0, 7), nopFrom: Number(entry.nopFrom), nopTo: Number(entry.nopTo), amount, orDate, orNumber, waiver: entry.waiver ? "Waiver" : "", collectedByRole: common.collectedBy, originalMas };
-    validatePayment(account, payments, input, common.today);
+    // Named, so the clerk knows which entry to fix (December 12, 2026).
+    try {
+      validatePayment(account, payments, input, common.today);
+    } catch (error) {
+      throw new Error(`${label} (${input.monthFrom}${input.monthTo !== input.monthFrom ? ` to ${input.monthTo}` : ""}): ${error instanceof Error ? error.message : "cannot be saved."}`);
+    }
     const programTiers = data.incentives.filter((tier) => tier.programId === account.programId);
     const different = differentRateOf(entry.differentIncentive, entry.differentIncentiveType, entry.differentIncentiveAmount, `${label}: Different incentives`);
     if (different && common.collectedBy !== "MAS") throw new Error(`${label}: Different incentives apply only to a batch collected by MAS.`);

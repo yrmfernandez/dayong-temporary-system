@@ -34,6 +34,14 @@ The owner asked again what to improve; the first list is all built. These come f
 | 7 | Owner checks in a browser the items marked "not checked in a browser" below (CEO dashboard dates, Months paid message, rejected batches on full forms, phone keyboard, two-branch MAS) | **Done 2026-11-10** (owner) |
 | 8 | Owner decisions: payments on an account of a member marked Deceased by hand; the 3 accounts held Forfeited by the old-system mark; converting old records to capitals | **Decided 2026-11-10** (below): Deceased blocked and left out (built); PH-20863137 reopened by the owner (now 150D; no account is held by the old-system mark any more); capitals converted on production 2026-11-10 |
 
+### "Payment must begin with 2026-12" names the entry (2026-12-12)
+
+- **Asked:** a 15-entry handover (collected ₱4,800.00, remittance ₱3,808.20, handover 13:15) was refused on Confirm and Save with only "Payment must begin with 2026-12; do not skip unpaid months or repay covered months.", which does not say which entry.
+- **Why:** each entry's first month is taken from the account when the form loads it. If the account is paid in the meantime (another batch, or another clerk), the server works out a later next unpaid month and refuses the whole batch.
+- **Done (code):** [app/api/collections/route.ts](../app/api/collections/route.ts) and [lib/batch-edit.ts](../lib/batch-edit.ts) now begin the message with `Collection for PH-… (2026-11):`, the member number and the months of that entry. No migration. Production was not read (permission denied), so the entry was not found from here.
+- **In progress:** none.
+- **To do:** after the push, the clerk saves again and reads which member is named. That member's account was probably already paid since the form loaded: open its history; if the payment is already recorded, remove that entry; otherwise choose its program again so the months reload from 2026-12.
+
 ### RAMIREZ, FE: an October 29 clearing for collections held for a waiver (2026-12-11)
 
 - **Asked:** the save showed "RAMIREZ, FE is not in Clearing for Collections in MINTAL on 2026-10-29 ..."; owner: "add a clearing that is dated the supposed date remitted, because the situation is it is remitted in oct 29, but not encoded because there is no waiver, the waiver just came in today".

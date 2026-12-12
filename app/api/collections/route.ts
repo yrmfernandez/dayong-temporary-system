@@ -212,7 +212,13 @@ async function saveCollections(request: Request, user: SessionUser) {
         if (recorded) throw new Error(`OR Number ${input.orNumber} is already recorded (collection ${recorded.collectionId}${recorded.memberNumber ? ` for member ${recorded.memberNumber}` : ""}). Each OR Number is used once.`);
         if (receipt && batchReceipts.has(receipt)) throw new Error(`OR Number ${input.orNumber} is entered twice in this batch (${batchReceipts.get(receipt)} and ${account.memberNumber}). Each OR Number is used once.`);
         if (receipt) batchReceipts.set(receipt, account.memberNumber);
-        validatePayment(account, payments, input);
+        // Named, so the clerk knows which of the batch's entries to fix (December 12, 2026: a 15-entry handover was
+        // refused with only "Payment must begin with 2026-12", as an account had been paid since the form loaded it).
+        try {
+          validatePayment(account, payments, input);
+        } catch (error) {
+          throw new Error(`Collection for ${account.memberNumber} (${input.monthFrom}${input.monthTo !== input.monthFrom ? ` to ${input.monthTo}` : ""}): ${error instanceof Error ? error.message : "cannot be saved."}`);
+        }
         // Reactivation is per entry: whoever collected earns only 10%; it cannot be in an ORC batch.
         const reactivation = entry.reactivation === "Yes";
         if (orc && reactivation) throw new Error(`Collection for ${account.memberNumber}: a reactivation cannot be in an ORC batch.`);
